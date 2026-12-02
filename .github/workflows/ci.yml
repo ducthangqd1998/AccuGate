@@ -1,0 +1,45 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Format, vet and race tests
+        run: |
+          test -z "$(gofmt -l cmd internal)"
+          go vet ./...
+          go test -race ./...
+      - name: Build binary and container
+        run: |
+          go build ./cmd/accugate
+          docker build -t accugate:ci .
+      - name: Validate example configurations
+        env:
+          BATCH_TOKEN: ci-batch-example
+          CI_TOKEN: ci-job-example
+          SCRAPE_TOKEN: ci-scrape-example
+          ADMIN_TOKEN: ci-admin-example
+        run: |
+          ./accugate --check-config --config examples/accugate.yaml
+          ./accugate --check-config --config examples/p1.yaml
+      - name: Lint and render chart
+        run: |
+          helm lint deploy/helm/accugate
+          helm template accugate deploy/helm/accugate >/dev/null

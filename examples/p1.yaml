@@ -1,0 +1,28 @@
+server:
+  listen: '127.0.0.1:9091'
+  scrape_token_env: SCRAPE_TOKEN
+  admin_token_env: ADMIN_TOKEN
+  discovery_address: '127.0.0.1:9091'
+  idempotency_ttl: 5m
+  max_idempotency_keys: 4096
+
+limits:
+  max_histogram_buckets: 50
+
+groups:
+  batch-jobs:
+    token_env: BATCH_TOKEN
+    counter_mode: delta
+    rate_limit:
+      requests_per_second: 20
+      burst: 10
+  ci-pipelines:
+    token_env: CI_TOKEN
+    counter_mode: delta
+    rules:
+      build_duration_seconds:
+        histogram_mode: delta
+      queue_depth:
+        gauge_mode: max
+        ttl: 15m
+        drop_labels: [pod]

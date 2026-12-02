@@ -1,0 +1,249 @@
+package metrics
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
+)
+
+const ContentType = "text/plain; version=0.0.4; charset=utf-8"
+
+type Kind uint8
+
+const (
+	Counter Kind = iota + 1
+	Gauge
+	Histogram
+)
+
+type GaugeMode string
+
+const (
+	Latest GaugeMode = "latest"
+	Sum    GaugeMode = "sum"
+	Min    GaugeMode = "min"
+	Max    GaugeMode = "max"
+)
+
+type Policy struct {
+	CounterDelta   bool
+	HistogramDelta bool
+	Gauge          GaugeMode
+	TTL            time.Duration
+	DropLabels     []string
+}
+
+type Policies struct {
+	Default Policy
+	Rules   map[string]Policy
+}
+
+func (p Policies) For(name string) Policy {
+	if rule, ok := p.Rules[name]; ok {
+		return rule
+	}
+	return p.Default
+}
+
+type Label struct {
+	Name  string
+	Value string
+}
+
+type Series struct {
+	Key    string
+	Labels []Label
+	Value  float64
+	Hist   *Distribution
+}
+
+type Family struct {
+	Name   string
+	Help   string
+	Kind   Kind
+	Gauge  GaugeMode
+	TTL    time.Duration
+	Series []Series
+}
+
+type Limits struct {
+	MaxSamples         int
+	MaxLabelsPerSeries int
+	MaxLabelValueBytes int
+	MaxNameBytes       int
+	MaxHelpBytes       int
+	MaxBuckets         int
+}
+
+// ParseBatch returns normalized scalar families and the number of parsed
+// samples, including samples rejected during semantic validation.
+func ParseBatch(r io.Reader, limits Limits, allowDelta bool) ([]Family, int, error) {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return nil, 0, err
+	}
+	return ParsePush(body, limits, Policies{Default: Policy{CounterDelta: allowDelta}})
+}
+
+// ParsePush retains the scalar fast path. Histograms require a second flat
+// parse because the DTO parser folds repeated count and sum lines together.
+func ParsePush(body []byte, limits Limits, policies Policies) ([]Family, int, error) {
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	parsed, err := parser.TextToMetricFamilies(bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, fmt.Errorf("invalid Prometheus text: %w", err)
+	}
+
+	var count int
+	histograms := make(map[string]*dto.MetricFamily)
+	for _, family := range parsed {
+		if family.GetType() == dto.MetricType_HISTOGRAM {
+			histograms[family.GetName()] = family
+		} else {
+			count += len(family.Metric)
+		}
+	}
+	batch := make([]Family, 0, len(parsed))
+	if len(histograms) > 0 {
+		histBatch, components, err := parseHistograms(body, limits, policies, histograms)
+		count += components
+		if err != nil {
+			return nil, count, err
+		}
+		batch = append(batch, histBatch...)
+	}
+	if count == 0 {
+		return nil, 0, errors.New("batch contains no samples")
+	}
+	if count > limits.MaxSamples {
+		return nil, count, errors.New("batch exceeds the sample limit")
+	}
+
+	for _, raw := range parsed {
+		if raw.GetType() == dto.MetricType_HISTOGRAM {
+			continue
+		}
+		family, err := normalizeFamily(raw, limits, policies.For(raw.GetName()))
+		if err != nil {
+			return nil, count, fmt.Errorf("metric %q: %w", raw.GetName(), err)
+		}
+		batch = append(batch, family)
+	}
+	return batch, count, nil
+}
+
+func normalizeFamily(raw *dto.MetricFamily, limits Limits, policy Policy) (Family, error) {
+	name, help := raw.GetName(), raw.GetHelp()
+	if err := validateMetadata(name, help, limits); err != nil {
+		return Family{}, err
+	}
+
+	var kind Kind
+	switch raw.GetType() {
+	case dto.MetricType_COUNTER:
+		if !policy.CounterDelta {
+			return Family{}, errors.New("counter input requires delta mode for this group")
+		}
+		kind = Counter
+	case dto.MetricType_GAUGE:
+		kind = Gauge
+	default:
+		return Family{}, errors.New("an explicit counter, gauge or classic histogram TYPE is required")
+	}
+
+	family := Family{
+		Name: name, Help: help, Kind: kind, TTL: policy.TTL,
+		Series: make([]Series, 0, len(raw.Metric)),
+	}
+	if kind == Gauge {
+		family.Gauge = policy.Gauge
+	}
+	seen := make(map[string]struct{}, len(raw.Metric))
+	for _, sample := range raw.Metric {
+		series, err := normalizeSeries(sample, kind, limits, policy.DropLabels)
+		if err != nil {
+			return Family{}, err
+		}
+		if _, exists := seen[series.Key]; exists {
+			return Family{}, errors.New("duplicate series in batch")
+		}
+		seen[series.Key] = struct{}{}
+		family.Series = append(family.Series, series)
+	}
+	return family, nil
+}
+
+func validateMetadata(name, help string, limits Limits) error {
+	if len(name) > limits.MaxNameBytes {
+		return errors.New("name exceeds the byte limit")
+	}
+	if len(help) > limits.MaxHelpBytes || !utf8.ValidString(help) {
+		return errors.New("invalid or oversized HELP")
+	}
+	return nil
+}
+
+func normalizeSeries(sample *dto.Metric, kind Kind, limits Limits, dropLabels []string) (Series, error) {
+	if sample.TimestampMs != nil {
+		return Series{}, errors.New("sample timestamps are unsupported")
+	}
+	var value float64
+	if kind == Counter {
+		value = sample.GetCounter().GetValue()
+		if value < 0 {
+			return Series{}, errors.New("counter delta must be non-negative")
+		}
+	} else {
+		value = sample.GetGauge().GetValue()
+	}
+	if !finite(value) {
+		return Series{}, errors.New("sample value must be finite")
+	}
+	series, err := normalizeLabels(sample.Label, limits, dropLabels)
+	series.Value = value
+	return series, err
+}
+
+func finite(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
+}
+
+func normalizeLabels(rawLabels []*dto.LabelPair, limits Limits, dropLabels []string) (Series, error) {
+	if len(rawLabels) > limits.MaxLabelsPerSeries {
+		return Series{}, errors.New("sample exceeds the label limit")
+	}
+	labels := make([]Label, 0, len(rawLabels))
+	for _, raw := range rawLabels {
+		name, value := raw.GetName(), raw.GetValue()
+		if len(name) > limits.MaxNameBytes || !LabelNameValid(name) {
+			return Series{}, errors.New("invalid or oversized label name")
+		}
+		if len(value) > limits.MaxLabelValueBytes || !utf8.ValidString(value) {
+			return Series{}, errors.New("invalid or oversized label value")
+		}
+		if value != "" && !slices.Contains(dropLabels, name) {
+			labels = append(labels, Label{Name: name, Value: value})
+		}
+	}
+	slices.SortFunc(labels, func(a, b Label) int { return strings.Compare(a.Name, b.Name) })
+
+	var key []byte
+	for _, label := range labels {
+		key = binary.AppendUvarint(key, uint64(len(label.Name)))
+		key = append(key, label.Name...)
+		key = binary.AppendUvarint(key, uint64(len(label.Value)))
+		key = append(key, label.Value...)
+	}
+	return Series{Key: string(key), Labels: labels}, nil
+}

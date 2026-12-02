@@ -1,0 +1,163 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/ducthangqd1998/AccuGate/internal/config"
+	"github.com/ducthangqd1998/AccuGate/internal/metrics"
+)
+
+func TestP1IdempotencyAndReset(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.Server.IdempotencyTTL = time.Minute
+	cfg.Server.MaxIdempotencyKeys = 2
+	cfg.Server.AdminEnabled = true
+	cfg.Server.AdminToken = sha256.Sum256([]byte("reset-token"))
+	s := New(cfg, slog.New(slog.DiscardHandler))
+	body := "# TYPE jobs_total counter\njobs_total 5\n"
+	push := func(text string) int {
+		r := request(http.MethodPost, pushA, "token-a", text)
+		r.Header.Set("Idempotency-Key", "execution-1")
+		return serve(s, r).Code
+	}
+	for _, input := range []string{body, body} {
+		if status := push(input); status != http.StatusNoContent {
+			t.Fatalf("push or replay = %d", status)
+		}
+	}
+	if status := push("invalid replacement payload"); status != http.StatusConflict {
+		t.Fatalf("key conflict status = %d", status)
+	}
+	path := "/api/v1/admin/groups/a/reset"
+	if w := serve(s, request(http.MethodPost, path, "read-token", "")); w.Code != http.StatusUnauthorized {
+		t.Fatalf("scraper reset status = %d", w.Code)
+	}
+	if w := serve(s, request(http.MethodGet, "/metrics/a", "read-token", "")); !strings.Contains(w.Body.String(), "jobs_total 5\n") {
+		t.Fatalf("replay changed value: %q", w.Body.String())
+	}
+	if w := serve(s, request(http.MethodPost, path, "reset-token", "")); w.Code != http.StatusNoContent {
+		t.Fatalf("admin reset = %d %q", w.Code, w.Body.String())
+	}
+	if w := serve(s, request(http.MethodGet, "/metrics/a", "read-token", "")); w.Body.Len() != 0 {
+		t.Fatalf("reset retained state: %q", w.Body.String())
+	}
+	if status := push(body); status != http.StatusNoContent || s.store.ActiveSeries() != 1 {
+		t.Fatalf("push after reset = %d, active %d", status, s.store.ActiveSeries())
+	}
+}
+
+func TestDiscoveryAndReload(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.Server.DiscoveryAddress = "accugate.internal:9091"
+	s := New(cfg, slog.New(slog.DiscardHandler))
+	if w := serve(s, request(http.MethodPost, pushA, "token-a", gauge)); w.Code != http.StatusNoContent {
+		t.Fatalf("initial push = %d", w.Code)
+	}
+	next := testConfig()
+	next.Server.DiscoveryAddress = cfg.Server.DiscoveryAddress
+	group := next.Groups["a"]
+	group.Policies.Rules = map[string]metrics.Policy{"other": {Gauge: metrics.Max}}
+	group.PushToken = sha256.Sum256([]byte("new-a-token"))
+	next.Groups["a"] = group
+	delete(next.Groups, "b")
+	if err := s.Reload(next); err != nil {
+		t.Fatal(err)
+	}
+	if w := serve(s, request(http.MethodPost, pushA, "token-a", gauge)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("old credential status = %d", w.Code)
+	}
+	if w := serve(s, request(http.MethodGet, "/metrics/a", "read-token", "")); w.Body.String() != gauge {
+		t.Fatalf("compatible reload changed data: %q", w.Body.String())
+	}
+	w := serve(s, request(http.MethodGet, "/service-discovery", "read-token", ""))
+	var targets []struct {
+		Targets []string          `json:"targets"`
+		Labels  map[string]string `json:"labels"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &targets); err != nil || w.Code != http.StatusOK || len(targets) != 1 {
+		t.Fatalf("discovery = %d %s, error %v", w.Code, w.Body.String(), err)
+	}
+	if strings.Join(targets[0].Targets, ",") != cfg.Server.DiscoveryAddress ||
+		targets[0].Labels["__metrics_path__"] != "/metrics/a" || targets[0].Labels["accugate_group"] != "a" {
+		t.Fatalf("discovery targets = %+v", targets)
+	}
+	bad := testConfig()
+	group = bad.Groups["a"]
+	group.Policies.Default.Gauge = metrics.Sum
+	bad.Groups["a"] = group
+	if err := s.Reload(bad); err == nil {
+		t.Fatal("reload reinterpreted a live gauge")
+	}
+	if w := serve(s, request(http.MethodPost, pushA, "new-a-token", gauge)); w.Code != http.StatusNoContent {
+		t.Fatalf("failed reload changed active credentials: %d", w.Code)
+	}
+}
+
+func TestReloadRejectsInFlightPushFromOldConfig(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := testServer()
+		r := request(http.MethodPost, pushA, "token-a", "")
+		body, pipe := io.Pipe()
+		r.Body, r.ContentLength = body, -1
+		done := make(chan int, 1)
+		go func() {
+			done <- serve(s, r).Code
+		}()
+		synctest.Wait()
+		next := testConfig()
+		updated := next.Groups["a"]
+		updated.PushToken = sha256.Sum256([]byte("rotated-token"))
+		next.Groups["a"] = updated
+		if err := s.Reload(next); err != nil {
+			_ = pipe.Close()
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(pipe, gauge); err != nil {
+			t.Error(err)
+		}
+		if err := pipe.Close(); err != nil {
+			t.Error(err)
+		}
+		status := <-done
+		if status != http.StatusServiceUnavailable || s.store.ActiveSeries() != 0 {
+			t.Fatalf("old request = %d, active %d", status, s.store.ActiveSeries())
+		}
+	})
+}
+
+func TestGroupRateAndExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		group := cfg.Groups["a"]
+		group.Rate = config.Rate{PerSecond: 1, Burst: 1}
+		group.Policies.Default.TTL = time.Second
+		cfg.Groups["a"] = group
+		s := New(cfg, slog.New(slog.DiscardHandler))
+		for _, want := range []int{http.StatusNoContent, http.StatusTooManyRequests} {
+			if w := serve(s, request(http.MethodPost, pushA, "token-a", gauge)); w.Code != want {
+				t.Fatalf("received %d, want %d", w.Code, want)
+			}
+		}
+		if w := serve(s, request(http.MethodPost, pushB, "token-b", gauge)); w.Code != http.StatusNoContent {
+			t.Fatalf("rate limit spilled across groups: %d", w.Code)
+		}
+		time.Sleep(time.Second)
+		s.Expire(time.Now())
+		if s.store.ActiveSeries() != 1 {
+			t.Fatalf("expected only the nonexpiring group, got %d series", s.store.ActiveSeries())
+		}
+		if w := serve(s, request(http.MethodPost, pushA, "token-a", gauge)); w.Code != http.StatusNoContent {
+			t.Fatalf("rate limit did not refill: %d", w.Code)
+		}
+	})
+}

@@ -1,0 +1,253 @@
+package server
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ducthangqd1998/AccuGate/internal/config"
+	"github.com/ducthangqd1998/AccuGate/internal/metrics"
+	"github.com/ducthangqd1998/AccuGate/internal/store"
+	"github.com/ducthangqd1998/AccuGate/internal/telemetry"
+)
+
+type Server struct {
+	cfg         atomic.Pointer[runtimeConfig]
+	generation  sync.RWMutex
+	store       *store.Store
+	telemetry   *telemetry.Telemetry
+	logger      *slog.Logger
+	mux         *http.ServeMux
+	ready       atomic.Bool
+	pushSlots   chan struct{}
+	scrapeSlots chan struct{}
+}
+
+func New(cfg config.Config, logger *slog.Logger) *Server {
+	st := store.New(cfg.GlobalLimits, groupLimits(cfg))
+	s := &Server{
+		store: st, telemetry: telemetry.New(st.ActiveSeries), logger: logger,
+		mux: http.NewServeMux(), pushSlots: make(chan struct{}, cfg.Server.MaxConcurrentPushes),
+		scrapeSlots: make(chan struct{}, cfg.Server.MaxConcurrentScrapes),
+	}
+	s.cfg.Store(makeRuntime(cfg, nil))
+	s.mux.HandleFunc("POST /api/v1/groups/{group}/push", s.push)
+	s.mux.HandleFunc("GET /metrics/{group}", s.scrape)
+	s.mux.HandleFunc("GET /metrics", s.selfMetrics)
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	s.mux.HandleFunc("GET /readyz", s.readiness)
+	s.mux.HandleFunc("GET /service-discovery", s.discovery)
+	s.mux.HandleFunc("POST /api/v1/admin/groups/{group}/reset", s.reset)
+	s.ready.Store(true)
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) BeginShutdown() {
+	s.ready.Store(false)
+}
+
+func (s *Server) readiness(w http.ResponseWriter, _ *http.Request) {
+	if !s.ready.Load() {
+		http.Error(w, "service is shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) push(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	result := "invalid"
+	defer func() {
+		s.telemetry.PushRequests.WithLabelValues(result).Inc()
+		s.telemetry.PushDuration.Observe(time.Since(start).Seconds())
+	}()
+
+	cfg := s.cfg.Load()
+	name := r.PathValue("group")
+	group, ok := cfg.Groups[name]
+	if !ok {
+		result = "unknown_group"
+		http.NotFound(w, r)
+		return
+	}
+	if !authorize(w, r, group.PushToken) {
+		result = "unauthorized"
+		return
+	}
+	if !s.ready.Load() || !acquire(s.pushSlots) {
+		result = "overloaded"
+		http.Error(w, "push unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	s.telemetry.InflightPushes.Inc()
+	defer func() {
+		s.telemetry.InflightPushes.Dec()
+		<-s.pushSlots
+	}()
+	if limiter := cfg.rates[name]; limiter != nil && !limiter.allow() {
+		result = "rate_limit"
+		http.Error(w, "group push rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
+
+	if !supportedInput(r.Header) {
+		result = "unsupported_media"
+		http.Error(w, "use Prometheus text 0.0.4 with identity encoding", http.StatusUnsupportedMediaType)
+		return
+	}
+	if r.ContentLength > cfg.Server.MaxRequestBytes {
+		result = "body_limit"
+		http.Error(w, "push body exceeds the byte limit", http.StatusRequestEntityTooLarge)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, cfg.Server.MaxRequestBytes)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			result = "body_limit"
+			http.Error(w, "push body exceeds the byte limit", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "could not read push body", http.StatusBadRequest)
+		return
+	}
+
+	req, err := requestKey(r.Header, cfg.Server, data)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.Key != "" {
+		replayed, err := s.checkReplay(cfg, name, req)
+		if err != nil {
+			result = rejectPush(w, err)
+			return
+		}
+		if replayed {
+			result = "replayed"
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	batch, count, err := metrics.ParsePush(data, cfg.ParserLimits, group.Policies)
+	s.telemetry.SamplesReceived.Add(float64(count))
+	if err != nil {
+		s.rejectSamples("invalid", count)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	replayed, err := s.commit(r.Context(), cfg, name, batch, req)
+	if err != nil {
+		result = rejectPush(w, err)
+		s.rejectSamples(result, count)
+		return
+	}
+	result = "accepted"
+	if replayed {
+		result = "replayed"
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) rejectSamples(reason string, count int) {
+	if count > 0 {
+		s.telemetry.SamplesRejected.WithLabelValues(reason).Add(float64(count))
+	}
+}
+
+func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfg.Load()
+	if !authorize(w, r, cfg.Server.ScrapeToken) {
+		return
+	}
+	name := r.PathValue("group")
+	if _, ok := cfg.Groups[name]; !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if !acquire(s.scrapeSlots) {
+		http.Error(w, "scrape admission is full", http.StatusServiceUnavailable)
+		return
+	}
+	start := time.Now()
+	defer func() {
+		s.telemetry.ScrapeDuration.Observe(time.Since(start).Seconds())
+		<-s.scrapeSlots
+	}()
+	s.generation.RLock()
+	if s.cfg.Load() != cfg {
+		s.generation.RUnlock()
+		http.Error(w, errConfigChanged.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	snapshot, err := s.store.Snapshot(name)
+	s.generation.RUnlock()
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", metrics.ContentType)
+	if err := metrics.WriteText(w, snapshot); err != nil {
+		s.logger.Debug("group scrape could not be written", "group", name)
+	}
+}
+
+func (s *Server) selfMetrics(w http.ResponseWriter, r *http.Request) {
+	if authorize(w, r, s.cfg.Load().Server.ScrapeToken) {
+		s.telemetry.Handler.ServeHTTP(w, r)
+	}
+}
+
+func supportedInput(h http.Header) bool {
+	if len(h.Values("Content-Type")) != 1 || len(h.Values("Content-Encoding")) > 1 {
+		return false
+	}
+	encoding := h.Get("Content-Encoding")
+	if encoding != "" && !strings.EqualFold(encoding, "identity") {
+		return false
+	}
+	media, params, err := mime.ParseMediaType(h.Get("Content-Type"))
+	if err != nil || media != "text/plain" || params["version"] != "0.0.4" {
+		return false
+	}
+	charset, hasCharset := params["charset"]
+	return len(params) == 1 || (len(params) == 2 && hasCharset && strings.EqualFold(charset, "utf-8"))
+}
+
+func authorize(w http.ResponseWriter, r *http.Request, expected [sha256.Size]byte) bool {
+	values := r.Header.Values("Authorization")
+	if len(values) == 1 {
+		scheme, token, found := strings.Cut(values[0], " ")
+		if found && strings.EqualFold(scheme, "Bearer") {
+			digest := sha256.Sum256([]byte(strings.TrimLeft(token, " ")))
+			if subtle.ConstantTimeCompare(digest[:], expected[:]) == 1 {
+				return true
+			}
+		}
+	}
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	http.Error(w, "valid bearer token required", http.StatusUnauthorized)
+	return false
+}
+
+func acquire(slots chan struct{}) bool {
+	select {
+	case slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}

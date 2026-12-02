@@ -1,0 +1,18 @@
+image:
+  repository: accugate
+  tag: dev
+  pullPolicy: IfNotPresent
+
+existingSecret: accugate-tokens
+
+config:
+  server:
+    scrape_token_env: SCRAPE_TOKEN
+  groups: {}
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 512Mi

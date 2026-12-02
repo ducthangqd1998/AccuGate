@@ -1,0 +1,82 @@
+# Configuration and API
+
+Pass `--config /path/to/accugate.yaml` to load a configuration file. The default is `accugate.yaml` in the working directory. Use `--check-config` with the environment that will run the service to verify syntax, settings and credentials before rollout.
+
+## Server and resource limits
+
+| YAML key | Default | Behavior |
+| --- | --- | --- |
+| `server.listen` | `127.0.0.1:9091` | HTTP listen address. The Helm chart sets `:9091` for the container. |
+| `server.scrape_token_env` | Required | Environment variable holding the token for scrapes and discovery. |
+| `server.admin_token_env` | Unset | Environment variable used to authorize group resets. |
+| `server.discovery_address` | Unset | Enables HTTP discovery with this scrape target in `host:port` form. |
+| `server.idempotency_ttl` | `0s` | Enables retry keys when positive. |
+| `server.max_idempotency_keys` | `4096` | Maximum number of live retry keys across groups. |
+| `server.max_request_bytes` | `262144` | Maximum push body size. |
+| `server.max_samples_per_push` | `1000` | Maximum input samples per push, including classic histogram components. |
+| `server.max_concurrent_pushes` | `8` | Concurrent push requests admitted across all groups. |
+| `server.max_concurrent_scrapes` | `2` | Concurrent group scrapes admitted across all groups. |
+| `server.request_timeout` | `10s` | HTTP read and write timeout. |
+| `limits.max_series` | `50000` | Global limit on exported series. |
+| `limits.max_state_bytes` | `67108864` | Global limit on logical retained bytes, excluding some Go memory overhead. |
+| `limits.max_groups` | `128` | Maximum configured groups. |
+| `limits.max_labels_per_series` | `20` | Maximum source labels, excluding the classic histogram bucket label `le`. |
+| `limits.max_label_value_bytes` | `1024` | Maximum label value length. |
+| `limits.max_name_bytes` | `256` | Maximum metric and label name length. |
+| `limits.max_help_bytes` | `4096` | Maximum metric family help length. |
+| `limits.max_histogram_buckets` | `100` | Maximum buckets per classic histogram, including `+Inf`. |
+
+## Groups and policies
+
+Each group requires `token_env` pointing to its push credential. Use distinct tokens for each group, the scraper and the optional admin. Configuration contains variable names. Secret values are loaded from the environment.
+
+Settings are resolved from `defaults` to group overrides and then to exact metric-name rules.
+
+| Key | Default | Behavior |
+| --- | --- | --- |
+| `max_series` | `10000` | Group series limit, capped by the corresponding global limit. |
+| `max_state_bytes` | `16777216` | Group logical memory limit, capped by the corresponding global limit. |
+| `counter_mode` | `reject` | Set `delta` to sum increments. |
+| `histogram_mode` | `reject` | Set `delta` to merge classic histograms with matching bucket boundaries. |
+| `gauge_mode` | `latest` | Choose `latest`, `sum`, `min` or `max`. |
+| `ttl` | `0s` | Drop inactive series after this interval. Zero disables expiry. |
+| `drop_labels` | `[]` | Strip these labels before series identification. A resulting duplicate rejects the batch. |
+
+Use `groups.<group>.rules.<metric>` to override aggregation mode, TTL or dropped labels. An explicit empty list overrides inherited `drop_labels`. Quotas apply at group and global levels. To rate-limit a group, configure both `rate_limit.requests_per_second` and `rate_limit.burst`. See the [advanced example](../examples/p1.yaml).
+
+## HTTP endpoints
+
+Supply `Authorization: Bearer <token>` for push, scrape, discovery and reset requests, using the appropriate token.
+
+| Method and path | Authorization | Success |
+| --- | --- | --- |
+| `POST /api/v1/groups/{group}/push` | Group push token | `204` after committing the whole batch in memory. |
+| `GET /metrics/{group}` | Scrape token | `200` with the group's Prometheus text metrics. |
+| `GET /metrics` | Scrape token | `200` with AccuGate runtime and operation metrics. |
+| `GET /service-discovery` | Scrape token | `200` with Prometheus target groups as JSON when enabled. |
+| `POST /api/v1/admin/groups/{group}/reset` | Admin token | `204` after removing the group's metrics and retry keys when enabled. |
+| `GET /healthz`, `GET /readyz` | Public probes | `200` when the corresponding probe passes. |
+
+Push request bodies use `Content-Type: text/plain; version=0.0.4`. Provide an explicit `TYPE` for each family. Sample timestamps are unsupported. Submit counter increments and include the `+Inf` bucket, `_sum` and `_count` in each histogram batch.
+
+Errors use HTTP status codes and short text messages. Invalid input or policy returns `400`. Missing or invalid credentials return `401` for protected routes. An unknown group or disabled endpoint can return `404`. An oversized body returns `413` and an unsupported format or encoding returns `415`. A conflicting live retry key returns `409`. Rate limits and quota exhaustion return `429`. Full admission or a replaced configuration during push processing can return `503` before commit.
+
+## Retry, reload and discovery
+
+Set a positive `server.idempotency_ttl` to enable `Idempotency-Key`. Retry a batch with identical bytes and the same key within its window. A group reset or process restart clears its keys.
+
+Send `SIGHUP` after editing the YAML. Compatible changes preserve live aggregates. The service rejects changes that reinterpret live data, remove groups with retained state or reduce quotas below usage. Listener address, timeouts and concurrency slots are startup settings. To pick up new token values in the process environment, restart with the updated environment.
+
+For HTTP discovery, use the address that Prometheus can reach. Configure authorization for both the discovery request and each scrape. The discovery response sets `__metrics_path__` and `accugate_group`.
+
+```yaml
+scrape_configs:
+  - job_name: accugate
+    honor_labels: false
+    authorization:
+      credentials_file: scrape.token
+    http_sd_configs:
+      - url: http://127.0.0.1:9091/service-discovery
+        authorization:
+          credentials_file: scrape.token
+```

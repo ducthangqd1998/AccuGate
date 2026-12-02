@@ -1,0 +1,38 @@
+# Local assistant configuration and planning notes
+.agents/
+.aws/
+.claude/
+.codex/
+.cursor/
+.gemini/
+.kube/
+.ssh/
+.windsurf/
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+/ARCHITECTURE.md
+/docs/RESEARCH.md
+/docs/TASKS.md
+/.github/copilot-instructions.md
+
+# Credentials and machine-specific configuration
+.env
+.env.*
+*.key
+*.pem
+*.token
+/accugate.yaml
+
+# Build, test, and editor output
+/accugate
+/accugate.exe
+/bin/
+/dist/
+/data/
+*.test
+*.prof
+coverage.out
+.DS_Store
+.idea/
+.vscode/

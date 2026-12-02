@@ -1,0 +1,140 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "existingSecret", "config", "resources"],
+  "definitions": {
+    "positiveInteger": {"type": "integer", "minimum": 1},
+    "environmentVariable": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+    "deltaMode": {"enum": ["delta", "reject"]},
+    "gaugeMode": {"enum": ["latest", "sum", "min", "max"]},
+    "duration": {"type": "string", "minLength": 1},
+    "dropLabels": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "metricPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "counter_mode": {"$ref": "#/definitions/deltaMode"},
+        "histogram_mode": {"$ref": "#/definitions/deltaMode"},
+        "gauge_mode": {"$ref": "#/definitions/gaugeMode"},
+        "ttl": {"$ref": "#/definitions/duration"},
+        "drop_labels": {"$ref": "#/definitions/dropLabels"}
+      }
+    }
+  },
+  "properties": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "tag", "pullPolicy"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string", "minLength": 1},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "existingSecret": {"type": "string", "minLength": 1},
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "groups"],
+      "properties": {
+        "server": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scrape_token_env"],
+          "properties": {
+            "scrape_token_env": {"$ref": "#/definitions/environmentVariable"},
+            "admin_token_env": {"$ref": "#/definitions/environmentVariable"},
+            "discovery_address": {"type": "string", "minLength": 1},
+            "idempotency_ttl": {"$ref": "#/definitions/duration"},
+            "max_idempotency_keys": {"$ref": "#/definitions/positiveInteger"},
+            "max_request_bytes": {"$ref": "#/definitions/positiveInteger"},
+            "max_samples_per_push": {"$ref": "#/definitions/positiveInteger"},
+            "max_concurrent_pushes": {"$ref": "#/definitions/positiveInteger"},
+            "max_concurrent_scrapes": {"$ref": "#/definitions/positiveInteger"},
+            "request_timeout": {"type": "string", "minLength": 1}
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_series": {"$ref": "#/definitions/positiveInteger"},
+            "max_state_bytes": {"$ref": "#/definitions/positiveInteger"},
+            "max_groups": {"$ref": "#/definitions/positiveInteger"},
+            "max_labels_per_series": {"$ref": "#/definitions/positiveInteger"},
+            "max_label_value_bytes": {"$ref": "#/definitions/positiveInteger"},
+            "max_name_bytes": {"$ref": "#/definitions/positiveInteger"},
+            "max_help_bytes": {"$ref": "#/definitions/positiveInteger"},
+            "max_histogram_buckets": {"$ref": "#/definitions/positiveInteger"}
+          }
+        },
+        "defaults": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_series": {"$ref": "#/definitions/positiveInteger"},
+            "max_state_bytes": {"$ref": "#/definitions/positiveInteger"},
+            "counter_mode": {"$ref": "#/definitions/deltaMode"},
+            "histogram_mode": {"$ref": "#/definitions/deltaMode"},
+            "gauge_mode": {"$ref": "#/definitions/gaugeMode"},
+            "ttl": {"$ref": "#/definitions/duration"},
+            "drop_labels": {"$ref": "#/definitions/dropLabels"}
+          }
+        },
+        "groups": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"},
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["token_env"],
+            "properties": {
+              "token_env": {"$ref": "#/definitions/environmentVariable"},
+              "max_series": {"$ref": "#/definitions/positiveInteger"},
+              "max_state_bytes": {"$ref": "#/definitions/positiveInteger"},
+              "counter_mode": {"$ref": "#/definitions/deltaMode"},
+              "histogram_mode": {"$ref": "#/definitions/deltaMode"},
+              "gauge_mode": {"$ref": "#/definitions/gaugeMode"},
+              "ttl": {"$ref": "#/definitions/duration"},
+              "drop_labels": {"$ref": "#/definitions/dropLabels"},
+              "rules": {
+                "type": "object",
+                "propertyNames": {"pattern": "^[a-zA-Z_:][a-zA-Z0-9_:]*$"},
+                "additionalProperties": {"$ref": "#/definitions/metricPolicy"}
+              },
+              "rate_limit": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["requests_per_second", "burst"],
+                "properties": {
+                  "requests_per_second": {"$ref": "#/definitions/positiveInteger"},
+                  "burst": {"$ref": "#/definitions/positiveInteger"}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": {
+          "type": "object",
+          "required": ["cpu", "memory"]
+        },
+        "limits": {
+          "type": "object",
+          "required": ["memory"]
+        }
+      }
+    }
+  }
+}

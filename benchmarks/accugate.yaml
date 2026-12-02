@@ -1,0 +1,14 @@
+server:
+  listen: ':9091'
+  scrape_token_env: SCRAPE_TOKEN
+
+defaults:
+  max_series: 50000
+  max_state_bytes: 67108864
+  counter_mode: delta
+
+groups:
+  batch-jobs:
+    token_env: BATCH_TOKEN
+  ci-pipelines:
+    token_env: CI_TOKEN

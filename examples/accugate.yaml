@@ -1,0 +1,11 @@
+server:
+  listen: '127.0.0.1:9091'
+  scrape_token_env: SCRAPE_TOKEN
+
+groups:
+  batch-jobs:
+    token_env: BATCH_TOKEN
+    counter_mode: delta
+  ci-pipelines:
+    token_env: CI_TOKEN
+    counter_mode: delta

@@ -1,0 +1,20 @@
+scrape_configs:
+  - job_name: accugate-batch-jobs
+    metrics_path: /metrics/batch-jobs
+    honor_labels: false
+    authorization:
+      credentials_file: scrape.token
+    static_configs:
+      - targets: ['127.0.0.1:9091']
+        labels:
+          accugate_group: batch-jobs
+
+  - job_name: accugate-ci-pipelines
+    metrics_path: /metrics/ci-pipelines
+    honor_labels: false
+    authorization:
+      credentials_file: scrape.token
+    static_configs:
+      - targets: ['127.0.0.1:9091']
+        labels:
+          accugate_group: ci-pipelines

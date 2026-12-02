@@ -1,0 +1,82 @@
+# AccuGate
+
+AccuGate is an in-memory Prometheus metrics gateway for short-lived jobs such as Kubernetes CronJobs and CI pipelines. It accumulates explicit counter deltas, aggregates gauges and classic histograms, and exposes a scrape endpoint per group. Each accepted push commits as one batch.
+
+## Quick start
+
+Use Go 1.27 or newer and `curl`.
+
+```sh
+git clone https://github.com/ducthangqd1998/AccuGate.git
+cd AccuGate
+export BATCH_TOKEN=local-batch-demo CI_TOKEN=local-ci-demo SCRAPE_TOKEN=local-read-demo
+go run ./cmd/accugate --check-config --config examples/accugate.yaml
+go run ./cmd/accugate --config examples/accugate.yaml
+```
+
+In another terminal, send a delta and read the accumulated value.
+
+```sh
+export BATCH_TOKEN=local-batch-demo SCRAPE_TOKEN=local-read-demo
+sh examples/push-once.sh 5
+curl --fail-with-body -H "Authorization: Bearer $SCRAPE_TOKEN" \
+  http://127.0.0.1:9091/metrics/batch-jobs
+```
+
+Push with `Content-Type: text/plain; version=0.0.4` and explicit `TYPE` declarations. Use a fresh producer registry per job run to send the run's increments as deltas. Self-metrics are at `/metrics` and require the scrape token. Health and readiness are at `/healthz` and `/readyz`.
+
+For local Prometheus, save the scraper credential in the example credentials file, then check and load the configuration.
+
+```sh
+(umask 077; printf '%s' 'local-read-demo' > examples/scrape.token)
+promtool check config examples/prometheus.yaml
+prometheus --config.file=examples/prometheus.yaml
+```
+
+The static targets attach `accugate_group` so metrics with the same name remain separate between groups.
+
+Install the CLI separately with Go.
+
+```sh
+go install github.com/ducthangqd1998/AccuGate/cmd/accugate@latest
+```
+
+## Configuration
+
+Groups have separate push tokens. A dedicated scrape token grants read access to all groups and self-metrics. Use [examples/accugate.yaml](examples/accugate.yaml) for counters and gauges or [examples/p1.yaml](examples/p1.yaml) for histogram aggregation, rate limiting, retries and group reset. See the [configuration and API reference](docs/configuration.md) for defaults and error behavior.
+
+```sh
+accugate --check-config --config accugate.yaml
+```
+
+`--check-config` validates startup settings and the referenced environment credentials without opening a listening socket. A valid configuration exits with status `0`. Errors exit with a nonzero status.
+
+## Restart and retry behavior
+
+A `204` response means the batch was committed to RAM. AccuGate starts with empty metric and retry state after every restart. Previously scraped samples remain in Prometheus according to its retention policy. Increments still waiting to be scraped can be lost.
+
+A timeout or lost response can occur after commit. To retry safely within a configured window, resend the exact same payload with the same `Idempotency-Key`.
+
+## Container and Helm
+
+```sh
+docker build -t accugate:dev .
+helm lint deploy/helm/accugate
+helm template accugate deploy/helm/accugate
+```
+
+Set `image.repository` and `image.tag` to an image available to your nodes. Use a release name starting with a lowercase letter and containing only lowercase letters, digits and hyphens. Set `existingSecret` to a Secret in the release namespace containing the environment variables named in the chart configuration. With empty `config.groups`, the chart creates a default group and expects `BATCH_TOKEN` and `SCRAPE_TOKEN`. Custom groups replace the default group. Use a trusted TLS ingress or network boundary for access to the ClusterIP service. Rolling the one-replica Deployment recreates the Pod and starts with an empty store.
+
+## Development
+
+```sh
+go vet ./...
+go test -race ./...
+PROMETHEUS_BIN=/path/to/prometheus go test -tags=integration ./internal/server -run TestPrometheusScrape
+```
+
+See the [architecture](docs/architecture.md), [benchmark results](benchmarks/README.md) and [contribution guide](CONTRIBUTING.md).
+
+## License
+
+AccuGate is licensed under [Apache-2.0](LICENSE).

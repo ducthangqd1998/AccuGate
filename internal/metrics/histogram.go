@@ -1,0 +1,193 @@
+package metrics
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
+)
+
+// Classic text samples encode counts as float64. Keep both inputs and totals
+// within the range where all supported integer counts are exactly represented.
+const MaxHistogramCount = 1<<53 - 1
+
+type Bucket struct {
+	Upper float64
+	Count uint64
+}
+
+type Distribution struct {
+	Count   uint64
+	Sum     float64
+	Buckets []Bucket // Includes the final +Inf bucket.
+}
+
+func (f Family) WireNames() []string {
+	if f.Kind == Histogram {
+		return []string{f.Name, f.Name + "_bucket", f.Name + "_count", f.Name + "_sum"}
+	}
+	return []string{f.Name}
+}
+
+type histogramSeries struct {
+	series   Series
+	hasCount bool
+	hasSum   bool
+}
+
+func parseHistograms(body []byte, limits Limits, policies Policies, typed map[string]*dto.MetricFamily) ([]Family, int, error) {
+	for name, meta := range typed {
+		if !policies.For(name).HistogramDelta {
+			return nil, 0, fmt.Errorf("metric %q: histogram input requires delta mode", name)
+		}
+		// Validate generated names against the same bound as scalar names.
+		if err := validateMetadata(name+"_bucket", meta.GetHelp(), limits); err != nil {
+			return nil, 0, fmt.Errorf("metric %q: %w", name, err)
+		}
+	}
+
+	// Parsing the already-validated text without TYPE directives preserves
+	// every bucket, count and sum line, including repetitions.
+	var flat bytes.Buffer
+	for line := range bytes.SplitAfterSeq(body, []byte("\n")) {
+		comment := bytes.TrimLeft(line, " \t")
+		if len(comment) > 0 && comment[0] == '#' {
+			fields := bytes.Fields(comment[1:])
+			if len(fields) > 0 && bytes.Equal(fields[0], []byte("TYPE")) {
+				continue
+			}
+		}
+		flat.Write(line)
+	}
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	raw, err := parser.TextToMetricFamilies(&flat)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read histogram components: %w", err)
+	}
+
+	result := make([]Family, 0, len(typed))
+	var count int
+	for name, meta := range typed {
+		if raw[name] != nil {
+			return nil, count, fmt.Errorf("metric %q: histogram samples require component suffixes", name)
+		}
+		policy := policies.For(name)
+		entries := make(map[string]*histogramSeries)
+		for _, suffix := range []string{"_bucket", "_count", "_sum"} {
+			for _, sample := range raw[name+suffix].GetMetric() {
+				count++
+				if count > limits.MaxSamples {
+					return nil, count, errors.New("batch exceeds the sample limit")
+				}
+				if err := addHistogramPart(entries, suffix, sample, limits, policy.DropLabels); err != nil {
+					return nil, count, fmt.Errorf("metric %q: %w", name, err)
+				}
+			}
+		}
+		family := Family{Name: name, Help: meta.GetHelp(), Kind: Histogram, TTL: policy.TTL}
+		family.Series = make([]Series, 0, len(entries))
+		for _, entry := range entries {
+			if err := entry.validate(); err != nil {
+				return nil, count, fmt.Errorf("metric %q: %w", name, err)
+			}
+			family.Series = append(family.Series, entry.series)
+		}
+		if len(family.Series) == 0 {
+			return nil, count, fmt.Errorf("metric %q: missing histogram components", name)
+		}
+		result = append(result, family)
+	}
+	return result, count, nil
+}
+
+func addHistogramPart(entries map[string]*histogramSeries, suffix string, raw *dto.Metric, limits Limits, drop []string) error {
+	if raw.TimestampMs != nil {
+		return errors.New("sample timestamps are unsupported")
+	}
+	labels := make([]*dto.LabelPair, 0, len(raw.Label))
+	var boundary *string
+	for _, label := range raw.Label {
+		if label.GetName() == "le" {
+			boundary = label.Value
+		} else {
+			labels = append(labels, label)
+		}
+	}
+	if (suffix == "_bucket") != (boundary != nil) {
+		return errors.New("only histogram buckets must include an le label")
+	}
+	series, err := normalizeLabels(labels, limits, drop)
+	if err != nil {
+		return err
+	}
+	entry := entries[series.Key]
+	if entry == nil {
+		series.Hist = &Distribution{}
+		entry = &histogramSeries{series: series}
+		entries[series.Key] = entry
+	}
+	hist := entry.series.Hist
+	value := raw.GetUntyped().GetValue()
+	if !finite(value) {
+		return errors.New("histogram values must be finite")
+	}
+	if suffix != "_sum" && (value < 0 || value > MaxHistogramCount || math.Trunc(value) != value) {
+		return errors.New("histogram counts must be non-negative integers in the exact float64 range")
+	}
+	switch suffix {
+	case "_count":
+		if entry.hasCount {
+			return errors.New("duplicate histogram count")
+		}
+		hist.Count, entry.hasCount = uint64(value), true
+	case "_sum":
+		if entry.hasSum {
+			return errors.New("duplicate histogram sum")
+		}
+		hist.Sum, entry.hasSum = value, true
+	case "_bucket":
+		if len(hist.Buckets) == limits.MaxBuckets {
+			return errors.New("histogram exceeds the bucket limit")
+		}
+		upper, err := strconv.ParseFloat(*boundary, 64)
+		if err != nil || math.IsNaN(upper) || math.IsInf(upper, -1) {
+			return errors.New("invalid histogram boundary")
+		}
+		hist.Buckets = append(hist.Buckets, Bucket{Upper: upper, Count: uint64(value)})
+	}
+	return nil
+}
+
+func (entry *histogramSeries) validate() error {
+	hist := entry.series.Hist
+	if !entry.hasCount || !entry.hasSum || len(hist.Buckets) == 0 {
+		return errors.New("histogram requires count, sum and buckets")
+	}
+	slices.SortFunc(hist.Buckets, func(a, b Bucket) int { return cmp.Compare(a.Upper, b.Upper) })
+	terminal := hist.Buckets[len(hist.Buckets)-1]
+	if !math.IsInf(terminal.Upper, 1) || terminal.Count != hist.Count {
+		return errors.New("histogram +Inf bucket must equal its count")
+	}
+	for i := 1; i < len(hist.Buckets); i++ {
+		if hist.Buckets[i-1].Upper == hist.Buckets[i].Upper || hist.Buckets[i-1].Count > hist.Buckets[i].Count {
+			return errors.New("histogram boundaries must be unique and counts must be cumulative")
+		}
+	}
+	return nil
+}
+
+func LabelNameValid(name string) bool {
+	return model.LegacyValidation.IsValidLabelName(name) && !strings.HasPrefix(name, "__")
+}
+
+func MetricNameValid(name string) bool {
+	return model.LegacyValidation.IsValidMetricName(name)
+}
