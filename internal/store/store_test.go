@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ducthangqd1998/AccuGate/internal/metrics"
 )
@@ -18,11 +18,17 @@ var parseLimits = metrics.Limits{
 
 func parse(t *testing.T, text string) []metrics.Family {
 	t.Helper()
-	batch, _, err := metrics.ParseBatch(strings.NewReader(text), parseLimits, true)
+	batch, _, err := metrics.ParsePush([]byte(text), parseLimits, metrics.Policies{Default: metrics.Policy{CounterDelta: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return batch
+}
+
+// Apply commits a batch without an idempotency key.
+func (s *Store) Apply(ctx context.Context, groupName string, batch []metrics.Family) error {
+	_, err := s.Push(ctx, groupName, batch, Request{})
+	return err
 }
 
 func apply(t *testing.T, st *Store, name string, text string) {
@@ -139,5 +145,84 @@ func TestConcurrentQuotaAndCanceledPush(t *testing.T) {
 	}
 	if st.ActiveSeries() != 5 {
 		t.Fatal("canceled push changed series count")
+	}
+}
+
+func TestGroupsDoNotBlockEachOther(t *testing.T) {
+	t.Parallel()
+	lim := Limits{MaxSeries: 8, MaxBytes: 4096}
+	st := New(lim, map[string]Limits{"a": lim, "b": lim})
+	// Simulate a long scrape copy or sweep of group a.
+	st.groups["a"].mu.Lock()
+	defer st.groups["a"].mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- st.Apply(t.Context(), "b", parse(t, "# TYPE m gauge\nm 1\n")) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("push to group b waited for group a")
+	}
+	if _, err := st.Snapshot("b"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConcurrentGroupsKeepGlobalAccounting(t *testing.T) {
+	t.Parallel()
+	groupLimit := Limits{MaxSeries: 64, MaxBytes: 1 << 16}
+	names := []string{"a", "b", "c", "d"}
+	groups := make(map[string]Limits)
+	for _, name := range names {
+		groups[name] = groupLimit
+	}
+	st := New(Limits{MaxSeries: 100, MaxBytes: 1 << 18}, groups)
+	policy := metrics.Policies{Default: metrics.Policy{TTL: time.Millisecond}}
+	var wg sync.WaitGroup
+	for worker := range 16 {
+		name := names[worker%len(names)]
+		wg.Go(func() {
+			for i := range 200 {
+				text := fmt.Sprintf("# TYPE m gauge\nm{slot=\"%d\"} 1\n", (worker*200+i)%80)
+				batch, _, err := metrics.ParsePush([]byte(text), parseLimits, policy)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				req := Request{Key: fmt.Sprintf("k%d-%d", worker, i), TTL: time.Millisecond, MaxKeys: 50}
+				if _, err := st.Push(t.Context(), name, batch, req); err != nil && !errors.Is(err, ErrQuota) {
+					t.Error(err)
+				}
+				switch i % 50 {
+				case 10:
+					_, _ = st.Snapshot(name)
+				case 20:
+					st.Expire(time.Now())
+				case 30:
+					_ = st.Usage()
+				case 40:
+					_ = st.Reset(name)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	var series int
+	var bytes int64
+	var keys int
+	for _, g := range st.groups {
+		series += g.used.series
+		bytes += g.used.bytes
+		keys += len(g.received)
+	}
+	if st.used.series != series || st.used.bytes != bytes || st.keyCount != keys {
+		t.Fatalf("global %+v keys %d, groups sum series %d bytes %d keys %d", st.used, st.keyCount, series, bytes, keys)
+	}
+	time.Sleep(2 * time.Millisecond)
+	st.Expire(time.Now())
+	if st.used != (usage{}) || st.keyCount != 0 {
+		t.Fatalf("after expiry: global %+v keys %d", st.used, st.keyCount)
 	}
 }

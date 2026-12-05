@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,11 @@ func (u *usage) add(added usage) {
 	u.bytes += added.bytes
 }
 
+func (u *usage) sub(removed usage) {
+	u.series -= removed.series
+	u.bytes -= removed.bytes
+}
+
 type family struct {
 	kind   metrics.Kind
 	help   string
@@ -65,20 +71,33 @@ type received struct {
 	expires time.Time
 }
 
+// group state is guarded by its own lock, so pushes, scrapes and sweeps of
+// different groups do not block each other. limits changes only while the
+// store's write lock is held.
 type group struct {
-	limits   Limits
-	used     usage
-	families map[string]*family
-	names    map[string]string
-	received map[string]received
+	mu         sync.RWMutex
+	limits     Limits
+	used       usage
+	families   map[string]*family
+	names      map[string]string
+	received   map[string]received
+	nextExpiry time.Time // no record or key expires before this; zero when none can
 }
 
+// Store locks are taken in the order mu, group.mu, quota.
+//   - mu guards group membership and limits. Its write lock (Reconfigure)
+//     excludes every other operation, which all hold its read lock.
+//   - group.mu guards one group's records, keys and usage.
+//   - quota guards the global counters, held only for short updates.
 type Store struct {
-	mu       sync.RWMutex
-	limits   Limits
+	mu     sync.RWMutex
+	limits Limits
+	groups map[string]*group
+
+	quota    sync.Mutex
 	used     usage
-	groups   map[string]*group
 	keyCount int
+	expired  int // records reclaimed outside Expire, reported by its next call
 }
 
 func New(limits Limits, groups map[string]Limits) *Store {
@@ -101,16 +120,12 @@ type familyUpdate struct {
 	fresh  bool
 }
 
-// Apply commits a batch of unique, normalized families without an idempotency key.
-func (s *Store) Apply(ctx context.Context, groupName string, batch []metrics.Family) error {
-	_, err := s.Push(ctx, groupName, batch, Request{})
-	return err
-}
-
-// Push commits both the batch and its optional idempotency record under one lock.
+// Push commits both the batch and its optional idempotency record atomically.
+// It holds only the target group's lock while staging; global quota and key
+// capacity are reserved together just before the batch is applied.
 func (s *Store) Push(ctx context.Context, groupName string, batch []metrics.Family, req Request) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -119,14 +134,23 @@ func (s *Store) Push(ctx context.Context, groupName string, batch []metrics.Fami
 	if !ok {
 		return false, ErrUnknownGroup
 	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	now := time.Now()
 	if replay, err := g.checkRequest(req, now); replay || err != nil {
 		return replay, err
 	}
-	if req.Key != "" && s.keyCount >= req.MaxKeys {
-		s.expireKeys(now)
-		if s.keyCount >= req.MaxKeys {
-			return false, ErrQuota
+
+	// Reclaim expired records that the batch touches before staging, so an
+	// invisible family cannot pin its old type, help or bucket schema. This
+	// only removes state that scrapes already hide, even if the batch fails.
+	for _, incoming := range batch {
+		for _, wire := range incoming.WireNames() {
+			if owner, exists := g.names[wire]; exists {
+				if f := g.families[owner]; f != nil {
+					s.expireFamily(g, owner, f, now)
+				}
+			}
 		}
 	}
 
@@ -153,13 +177,25 @@ func (s *Store) Push(ctx context.Context, groupName string, batch []metrics.Fami
 		if err != nil {
 			return false, fmt.Errorf("metric %q: %w", incoming.Name, err)
 		}
-		if !g.used.allows(g.limits, added) || !s.used.allows(s.limits, added) {
+		if !g.used.allows(g.limits, added) {
 			return false, ErrQuota
 		}
 		updates = append(updates, update)
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
+	}
+	_, keyExists := g.received[req.Key]
+	newKey := req.Key != "" && !keyExists
+	err := s.reserve(added, newKey, req.MaxKeys)
+	if errors.Is(err, errKeysFull) {
+		// Reclaim this group's expired keys and retry. Other groups' expired
+		// keys are reclaimed by the periodic sweep.
+		s.expireKeys(g, now)
+		err = s.reserve(added, newKey, req.MaxKeys)
+	}
+	if err != nil {
+		return false, ErrQuota
 	}
 
 	for _, update := range updates {
@@ -169,23 +205,57 @@ func (s *Store) Push(ctx context.Context, groupName string, batch []metrics.Fami
 		update.target.help = update.help
 		for _, series := range update.series {
 			update.target.series[series.Key] = series
+			g.scheduleExpiry(series.expires)
 		}
 	}
 	for wire, name := range newNames {
 		g.names[wire] = name
 	}
 	g.used.add(added)
-	s.used.add(added)
 	if req.Key != "" {
 		if g.received == nil {
 			g.received = make(map[string]received)
 		}
-		if _, exists := g.received[req.Key]; !exists {
-			s.keyCount++
-		}
-		g.received[req.Key] = received{digest: req.Digest, expires: now.Add(req.TTL)}
+		expires := now.Add(req.TTL)
+		g.received[req.Key] = received{digest: req.Digest, expires: expires}
+		g.scheduleExpiry(expires)
 	}
 	return false, nil
+}
+
+var errKeysFull = errors.New("idempotency key capacity is full")
+
+// reserve atomically checks and adds global usage and, for a new key, one
+// unit of key capacity.
+func (s *Store) reserve(added usage, newKey bool, maxKeys int) error {
+	s.quota.Lock()
+	defer s.quota.Unlock()
+	if !s.used.allows(s.limits, added) {
+		return ErrQuota
+	}
+	if newKey && s.keyCount >= maxKeys {
+		return errKeysFull
+	}
+	s.used.add(added)
+	if newKey {
+		s.keyCount++
+	}
+	return nil
+}
+
+// release returns global usage and key capacity freed by a group.
+func (s *Store) release(removed usage, keys, expired int) {
+	s.quota.Lock()
+	defer s.quota.Unlock()
+	s.used.sub(removed)
+	s.keyCount -= keys
+	s.expired += expired
+}
+
+func (g *group) scheduleExpiry(expires time.Time) {
+	if !expires.IsZero() && (g.nextExpiry.IsZero() || expires.Before(g.nextExpiry)) {
+		g.nextExpiry = expires
+	}
 }
 
 func stageFamily(current *family, incoming metrics.Family, now time.Time, added *usage) (familyUpdate, error) {
@@ -319,6 +389,8 @@ func (s *Store) Snapshot(groupName string) ([]metrics.Family, error) {
 	if !ok {
 		return nil, ErrUnknownGroup
 	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
 	now := time.Now()
 	out := make([]metrics.Family, 0, len(g.families))
 	for name, f := range g.families {
@@ -339,7 +411,33 @@ func (s *Store) Snapshot(groupName string) ([]metrics.Family, error) {
 }
 
 func (s *Store) ActiveSeries() int {
+	s.quota.Lock()
+	defer s.quota.Unlock()
+	return s.used.series
+}
+
+// GroupUsage reports one group's retained state and its limits.
+type GroupUsage struct {
+	Group     string
+	Series    int
+	MaxSeries int
+	Bytes     int64
+	MaxBytes  int64
+}
+
+// Usage returns per-group usage sorted by group name.
+func (s *Store) Usage() []GroupUsage {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.used.series
+	out := make([]GroupUsage, 0, len(s.groups))
+	for name, g := range s.groups {
+		g.mu.RLock()
+		out = append(out, GroupUsage{
+			Group: name, Series: g.used.series, MaxSeries: g.limits.MaxSeries,
+			Bytes: g.used.bytes, MaxBytes: g.limits.MaxBytes,
+		})
+		g.mu.RUnlock()
+	}
+	slices.SortFunc(out, func(a, b GroupUsage) int { return strings.Compare(a.Group, b.Group) })
+	return out
 }

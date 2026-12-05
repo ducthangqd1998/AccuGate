@@ -27,80 +27,133 @@ func (s *Store) CheckRequest(name string, req Request) (bool, error) {
 	if !ok {
 		return false, ErrUnknownGroup
 	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
 	return g.checkRequest(req, time.Now())
 }
 
-func (s *Store) expireKeys(now time.Time) {
-	for _, g := range s.groups {
-		for key, req := range g.received {
-			if !now.Before(req.expires) {
-				delete(g.received, key)
-				s.keyCount--
-			}
+// expireKeys removes the group's expired retry keys. The caller holds g.mu.
+func (s *Store) expireKeys(g *group, now time.Time) {
+	var removed int
+	for key, req := range g.received {
+		if !now.Before(req.expires) {
+			delete(g.received, key)
+			removed++
 		}
+	}
+	if removed > 0 {
+		s.release(usage{}, removed, 0)
 	}
 }
 
-// Expire reclaims inactive records and their quotas. Snapshots already hide
-// expired records before the next sweep.
+// Expire reclaims inactive records, retry keys and their quotas. Snapshots
+// already hide expired records before the next sweep. Groups are swept one at
+// a time, and only once something in them can have expired. The result also
+// includes records that pushes or reconfiguration reclaimed early since the
+// previous call.
 func (s *Store) Expire(now time.Time) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	var expired int
+	s.mu.RLock()
 	for _, g := range s.groups {
-		for name, f := range g.families {
-			if f.ttl == 0 {
-				continue
-			}
-			var removed usage
-			for key, series := range f.series {
-				if series.expired(now) {
-					removed.add(seriesUsage(series.Series))
-					delete(f.series, key)
-				}
-			}
-			if len(f.series) == 0 {
-				delete(g.families, name)
-				for _, wire := range (metrics.Family{Name: name, Kind: f.kind}).WireNames() {
-					delete(g.names, wire)
-				}
-				removed.bytes += familyNameBytes(name, f.kind) + int64(len(f.help))
-			}
-			expired += removed.series
-			g.used.series -= removed.series
-			g.used.bytes -= removed.bytes
-			s.used.series -= removed.series
-			s.used.bytes -= removed.bytes
+		g.mu.Lock()
+		if !g.nextExpiry.IsZero() && !now.Before(g.nextExpiry) {
+			s.sweep(g, now)
 		}
+		g.mu.Unlock()
 	}
-	s.expireKeys(now)
+	s.mu.RUnlock()
+
+	s.quota.Lock()
+	defer s.quota.Unlock()
+	expired := s.expired
+	s.expired = 0
 	return expired
 }
 
+// sweep expires everything due in the group and reschedules its next sweep.
+// The caller holds g.mu or the store's write lock.
+func (s *Store) sweep(g *group, now time.Time) {
+	for name, f := range g.families {
+		s.expireFamily(g, name, f, now)
+	}
+	s.expireKeys(g, now)
+	g.nextExpiry = time.Time{}
+	for _, f := range g.families {
+		if f.ttl == 0 {
+			continue
+		}
+		for _, series := range f.series {
+			g.scheduleExpiry(series.expires)
+		}
+	}
+	for _, req := range g.received {
+		g.scheduleExpiry(req.expires)
+	}
+}
+
+// expireFamily removes the family's expired records, and the family itself
+// once it is empty, so invisible state no longer constrains new pushes.
+// The caller holds g.mu or the store's write lock.
+func (s *Store) expireFamily(g *group, name string, f *family, now time.Time) {
+	if f.ttl == 0 {
+		return
+	}
+	var removed usage
+	for key, series := range f.series {
+		if series.expired(now) {
+			removed.add(seriesUsage(series.Series))
+			delete(f.series, key)
+		}
+	}
+	if len(f.series) == 0 {
+		delete(g.families, name)
+		for _, wire := range (metrics.Family{Name: name, Kind: f.kind}).WireNames() {
+			delete(g.names, wire)
+		}
+		removed.bytes += familyNameBytes(name, f.kind) + int64(len(f.help))
+	}
+	if removed != (usage{}) {
+		g.used.sub(removed)
+		s.release(removed, 0, removed.series)
+	}
+}
+
+// Reset clears one group's metrics and retry keys without blocking others.
 func (s *Store) Reset(name string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	g, ok := s.groups[name]
 	if !ok {
 		return ErrUnknownGroup
 	}
-	s.used.series -= g.used.series
-	s.used.bytes -= g.used.bytes
-	s.keyCount -= len(g.received)
-	s.groups[name] = newGroup(g.limits)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s.release(g.used, len(g.received), 0)
+	g.used = usage{}
+	g.families = make(map[string]*family)
+	g.names = make(map[string]string)
+	g.received = nil
+	g.nextExpiry = time.Time{}
 	return nil
 }
 
 // Reconfigure validates new limits and group membership before changing either.
 // A caller can disallow semantic changes for individual groups with live data.
+// It holds the store's write lock, which excludes every other operation.
 func (s *Store) Reconfigure(global Limits, groups map[string]Limits, keyCapacity int, compatible func(string, string, metrics.Kind) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.used.allows(global, usage{}) {
+	// Expired records are invisible; they must not block a compatible change.
+	now := time.Now()
+	for _, g := range s.groups {
+		s.sweep(g, now)
+	}
+	s.quota.Lock()
+	used, keyCount := s.used, s.keyCount
+	s.quota.Unlock()
+	if !used.allows(global, usage{}) {
 		return fmt.Errorf("global limits are below current usage: %w", ErrQuota)
 	}
-	if keyCapacity < s.keyCount {
+	if keyCapacity < keyCount {
 		return fmt.Errorf("key capacity is below active idempotency records: %w", ErrQuota)
 	}
 
