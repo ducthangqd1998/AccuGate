@@ -122,6 +122,20 @@ func TestReloadIntervalAppliesFileChanges(t *testing.T) {
 
 	write(base)
 	waitFor("configuration reloaded", 2)
+
+	// Rotating a token file reloads without a change to the configuration.
+	tokenPath := filepath.Join(filepath.Dir(path), "ci.token")
+	writeToken := func(token string) {
+		t.Helper()
+		if err := os.WriteFile(tokenPath, []byte(token+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeToken("reload-ci-token-file-1")
+	write(base + "  ci:\n    token_file: ci.token\n")
+	waitFor("configuration reloaded", 3)
+	writeToken("reload-ci-token-file-2")
+	waitFor("configuration reloaded", 4)
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("run = %v", err)

@@ -129,11 +129,11 @@ func (s *Server) Expire(now time.Time) {
 
 func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfg.Load()
-	if !cfg.Server.AdminEnabled {
+	if len(cfg.Server.AdminTokens) == 0 {
 		http.NotFound(w, r)
 		return
 	}
-	if !authorize(w, r, cfg.Server.AdminToken) {
+	if !authorize(w, r, cfg.Server.AdminTokens...) {
 		return
 	}
 	s.generation.RLock()
@@ -159,7 +159,7 @@ func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !authorize(w, r, cfg.Server.ScrapeToken) {
+	if !authorize(w, r, cfg.Server.ScrapeTokens...) {
 		return
 	}
 	type target struct {

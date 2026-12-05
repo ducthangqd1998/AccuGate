@@ -2,15 +2,21 @@ package config
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
+	"maps"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ducthangqd1998/AccuGate/internal/metrics"
 	"github.com/ducthangqd1998/AccuGate/internal/store"
@@ -24,6 +30,10 @@ const (
 	// MinTokenBytes rejects trivially guessable credentials. Generate tokens
 	// with at least 32 random bytes in production.
 	MinTokenBytes = 16
+	// MaxTokens bounds the tokens one credential accepts at once, which is
+	// enough to rotate several producers without a restart.
+	MaxTokens        = 16
+	maxTokenFileSize = 64 << 10
 )
 
 var (
@@ -33,11 +43,14 @@ var (
 	targetHost       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
 )
 
+// Tokens are the SHA-256 digests of the tokens one credential accepts.
+// Several tokens let a credential rotate without a gap.
+type Tokens [][sha256.Size]byte
+
 type Server struct {
 	Listen               string
-	ScrapeToken          [sha256.Size]byte
-	AdminToken           [sha256.Size]byte
-	AdminEnabled         bool
+	ScrapeTokens         Tokens
+	AdminTokens          Tokens // empty disables admin operations
 	DiscoveryAddress     string
 	IdempotencyTTL       time.Duration
 	MaxIdempotencyKeys   int
@@ -49,10 +62,10 @@ type Server struct {
 }
 
 type Group struct {
-	PushToken [sha256.Size]byte
-	Policies  metrics.Policies
-	Limits    store.Limits
-	Rate      Rate
+	PushTokens Tokens
+	Policies   metrics.Policies
+	Limits     store.Limits
+	Rate       Rate
 	// MaxInflightPushes caps the group's admitted pushes so one slow or busy
 	// producer cannot take every server slot. Zero means no group cap.
 	MaxInflightPushes int
@@ -68,12 +81,17 @@ type Config struct {
 	GlobalLimits store.Limits
 	ParserLimits metrics.Limits
 	Groups       map[string]Group
+	// Digest covers the configuration file and every token file it names,
+	// so a reload can detect a rotated token file.
+	Digest [sha256.Size]byte
 }
 
 type serverYAML struct {
 	Listen               string        `yaml:"listen"`
 	ScrapeTokenEnv       string        `yaml:"scrape_token_env"`
+	ScrapeTokenFile      string        `yaml:"scrape_token_file"`
 	AdminTokenEnv        string        `yaml:"admin_token_env"`
+	AdminTokenFile       string        `yaml:"admin_token_file"`
 	DiscoveryAddress     string        `yaml:"discovery_address"`
 	IdempotencyTTL       time.Duration `yaml:"idempotency_ttl"`
 	MaxIdempotencyKeys   int           `yaml:"max_idempotency_keys"`
@@ -115,6 +133,7 @@ type aggregationYAML struct {
 
 type groupYAML struct {
 	TokenEnv   string                     `yaml:"token_env"`
+	TokenFile  string                     `yaml:"token_file"`
 	Rules      map[string]aggregationYAML `yaml:"rules"`
 	Rate       Rate                       `yaml:"rate_limit"`
 	policyYAML `yaml:",inline"`
@@ -127,21 +146,41 @@ type fileYAML struct {
 	Groups   map[string]groupYAML `yaml:"groups"`
 }
 
+// Load reads the configuration file and resolves credentials from the
+// process environment and token files. Relative token file paths are
+// resolved against the configuration file's directory.
 func Load(path string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read configuration: %w", err)
 	}
-	return LoadBytes(data)
+	return parse(data, secretSource{lookupEnv: os.LookupEnv, readFile: readTokenFile, dir: filepath.Dir(path)})
 }
 
-// LoadBytes parses configuration that was already read from disk and
-// resolves credentials from the process environment.
-func LoadBytes(data []byte) (Config, error) {
-	return parse(data, os.LookupEnv)
+// secretSource resolves credentials. Tests replace the environment and files.
+type secretSource struct {
+	lookupEnv func(string) (string, bool)
+	readFile  func(string) ([]byte, error)
+	dir       string
 }
 
-func parse(data []byte, lookupEnv func(string) (string, bool)) (Config, error) {
+func readTokenFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxTokenFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxTokenFileSize {
+		return nil, fmt.Errorf("token file exceeds %d bytes", maxTokenFileSize)
+	}
+	return data, nil
+}
+
+func parse(data []byte, secrets secretSource) (Config, error) {
 	raw := fileYAML{
 		Server: serverYAML{
 			Listen: "127.0.0.1:9091", MaxRequestBytes: 256 << 10, MaxSamplesPerPush: 1000,
@@ -186,19 +225,16 @@ func parse(data []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 		return Config{}, errors.New("discovery_address must be a host:port scrape target")
 	}
 
-	scrapeToken, err := tokenDigest(srv.ScrapeTokenEnv, lookupEnv)
+	digest := sha256.New()
+	writeDigestPart(digest, data)
+	creds := credentials{source: secrets, digest: digest, used: make(map[[sha256.Size]byte]string)}
+	scrapeTokens, err := creds.resolve("scrape credential", "scrape_token", srv.ScrapeTokenEnv, srv.ScrapeTokenFile, true)
 	if err != nil {
-		return Config{}, fmt.Errorf("scrape credential: %w", err)
+		return Config{}, err
 	}
-	var adminToken [sha256.Size]byte
-	if srv.AdminTokenEnv != "" {
-		adminToken, err = tokenDigest(srv.AdminTokenEnv, lookupEnv)
-		if err != nil {
-			return Config{}, fmt.Errorf("admin credential: %w", err)
-		}
-		if adminToken == scrapeToken {
-			return Config{}, errors.New("admin token reuses the scrape token")
-		}
+	adminTokens, err := creds.resolve("admin credential", "admin_token", srv.AdminTokenEnv, srv.AdminTokenFile, false)
+	if err != nil {
+		return Config{}, err
 	}
 	global := store.Limits{MaxSeries: lim.MaxSeries, MaxBytes: lim.MaxStateBytes}
 	base := Group{Limits: store.Limits{
@@ -211,11 +247,9 @@ func parse(data []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 	}
 
 	groups := make(map[string]Group, len(raw.Groups))
-	usedTokens := map[[sha256.Size]byte]struct{}{scrapeToken: {}}
-	if srv.AdminTokenEnv != "" {
-		usedTokens[adminToken] = struct{}{}
-	}
-	for name, overrides := range raw.Groups {
+	// Resolve groups in a stable order so the digest and errors are stable.
+	for _, name := range slices.Sorted(maps.Keys(raw.Groups)) {
+		overrides := raw.Groups[name]
 		if !groupNamePattern.MatchString(name) {
 			return Config{}, fmt.Errorf("invalid group name %q", name)
 		}
@@ -241,23 +275,19 @@ func parse(data []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 			}
 			group.Policies.Rules[metricName] = policy
 		}
-		group.PushToken, err = tokenDigest(overrides.TokenEnv, lookupEnv)
+		group.PushTokens, err = creds.resolve(fmt.Sprintf("group %q", name), "token", overrides.TokenEnv, overrides.TokenFile, true)
 		if err != nil {
-			return Config{}, fmt.Errorf("group %q: %w", name, err)
+			return Config{}, err
 		}
-		if _, duplicate := usedTokens[group.PushToken]; duplicate {
-			return Config{}, fmt.Errorf("group %q reuses a token from another group or role", name)
-		}
-		usedTokens[group.PushToken] = struct{}{}
 		groups[name] = group
 	}
 	return Config{
 		Server: Server{
-			Listen: srv.Listen, ScrapeToken: scrapeToken, MaxRequestBytes: srv.MaxRequestBytes,
+			Listen: srv.Listen, ScrapeTokens: scrapeTokens, MaxRequestBytes: srv.MaxRequestBytes,
 			MaxInflightPushes:   srv.MaxInflightPushes,
 			MaxConcurrentPushes: srv.MaxConcurrentPushes, MaxConcurrentScrapes: srv.MaxConcurrentScrapes,
-			RequestTimeout: srv.RequestTimeout,
-			AdminEnabled:   srv.AdminTokenEnv != "", AdminToken: adminToken,
+			RequestTimeout:   srv.RequestTimeout,
+			AdminTokens:      adminTokens,
 			DiscoveryAddress: srv.DiscoveryAddress, IdempotencyTTL: srv.IdempotencyTTL,
 			MaxIdempotencyKeys: srv.MaxIdempotencyKeys,
 		},
@@ -268,6 +298,7 @@ func parse(data []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 			MaxBuckets: lim.MaxHistogramBuckets,
 		},
 		Groups: groups,
+		Digest: [sha256.Size]byte(digest.Sum(nil)),
 	}, nil
 }
 
@@ -357,16 +388,72 @@ func validTarget(address string) bool {
 	return err == nil && number > 0 && number <= 65535
 }
 
-func tokenDigest(name string, lookupEnv func(string) (string, bool)) ([sha256.Size]byte, error) {
-	if !envNamePattern.MatchString(name) {
-		return [sha256.Size]byte{}, errors.New("a valid token environment variable name is required")
+// credentials resolves token sets and rejects a token shared by two roles.
+type credentials struct {
+	source secretSource
+	digest hash.Hash
+	used   map[[sha256.Size]byte]string
+}
+
+// resolve reads one credential from <key>_env or <key>_file. The value holds
+// one or more tokens separated by commas, spaces or newlines.
+func (c credentials) resolve(role, key, envName, file string, required bool) (Tokens, error) {
+	var value, from string
+	switch {
+	case envName != "" && file != "":
+		return nil, fmt.Errorf("%s: set only one of %s_env and %s_file", role, key, key)
+	case envName != "":
+		if !envNamePattern.MatchString(envName) {
+			return nil, fmt.Errorf("%s: invalid environment variable name %q", role, envName)
+		}
+		from = "environment variable " + envName
+		value, _ = c.source.lookupEnv(envName)
+	case file != "":
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(c.source.dir, file)
+		}
+		from = "token file " + file
+		data, err := c.source.readFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("%s: read %s: %w", role, from, err)
+		}
+		writeDigestPart(c.digest, []byte(file))
+		writeDigestPart(c.digest, data)
+		value = string(data)
+	case required:
+		return nil, fmt.Errorf("%s: set %s_env or %s_file", role, key, key)
+	default:
+		return nil, nil
 	}
-	token, ok := lookupEnv(name)
-	if !ok || !bearerPattern.MatchString(token) {
-		return [sha256.Size]byte{}, fmt.Errorf("environment variable %s must contain a valid bearer token", name)
+	fields := strings.FieldsFunc(value, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	if len(fields) == 0 || len(fields) > MaxTokens {
+		return nil, fmt.Errorf("%s: %s must contain 1 to %d tokens", role, from, MaxTokens)
 	}
-	if len(token) < MinTokenBytes {
-		return [sha256.Size]byte{}, fmt.Errorf("environment variable %s must contain a token of at least %d characters", name, MinTokenBytes)
+	tokens := make(Tokens, 0, len(fields))
+	for _, token := range fields {
+		if !bearerPattern.MatchString(token) {
+			return nil, fmt.Errorf("%s: %s must contain valid bearer tokens", role, from)
+		}
+		if len(token) < MinTokenBytes {
+			return nil, fmt.Errorf("%s: %s must contain tokens of at least %d characters", role, from, MinTokenBytes)
+		}
+		sum := sha256.Sum256([]byte(token))
+		if owner, duplicate := c.used[sum]; duplicate {
+			if owner == role {
+				return nil, fmt.Errorf("%s: %s repeats a token", role, from)
+			}
+			return nil, fmt.Errorf("%s reuses a token from %s", role, owner)
+		}
+		c.used[sum] = role
+		tokens = append(tokens, sum)
 	}
-	return sha256.Sum256([]byte(token)), nil
+	return tokens, nil
+}
+
+// writeDigestPart adds a length-prefixed part, so parts cannot run together.
+func writeDigestPart(h hash.Hash, part []byte) {
+	var size [8]byte
+	binary.BigEndian.PutUint64(size[:], uint64(len(part)))
+	h.Write(size[:])
+	h.Write(part)
 }

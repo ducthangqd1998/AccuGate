@@ -1,12 +1,12 @@
 package server
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -165,12 +165,8 @@ func (s *Server) deleteSeries(w http.ResponseWriter, r *http.Request, cfg *runti
 
 // deleteTokens returns the credentials allowed to delete a group's series:
 // its push token and, when enabled, the admin token.
-func deleteTokens(cfg *runtimeConfig, group config.Group) [][sha256.Size]byte {
-	tokens := [][sha256.Size]byte{group.PushToken}
-	if cfg.Server.AdminEnabled {
-		tokens = append(tokens, cfg.Server.AdminToken)
-	}
-	return tokens
+func deleteTokens(cfg *runtimeConfig, group config.Group) config.Tokens {
+	return append(slices.Clone(group.PushTokens), cfg.Server.AdminTokens...)
 }
 
 // withPushTime appends the grouping key's push_time_seconds series. A body

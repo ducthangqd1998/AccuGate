@@ -30,15 +30,15 @@ func testConfig() config.Config {
 	groupLimit := store.Limits{MaxSeries: 1, MaxBytes: 1024}
 	return config.Config{
 		Server: config.Server{
-			ScrapeToken: sha256.Sum256([]byte("read-token")), MaxRequestBytes: 128,
+			ScrapeTokens: config.Tokens{sha256.Sum256([]byte("read-token"))}, MaxRequestBytes: 128,
 			MaxInflightPushes: 3, MaxConcurrentPushes: 1, MaxConcurrentScrapes: 1, RequestTimeout: time.Second,
 		},
 		GlobalLimits: store.Limits{MaxSeries: 2, MaxBytes: 2048},
 		ParserLimits: metrics.Limits{MaxSamples: 8, MaxLabelsPerSeries: 4, MaxLabelValueBytes: 64, MaxNameBytes: 64, MaxHelpBytes: 64},
 		Groups: map[string]config.Group{
-			"a": {PushToken: sha256.Sum256([]byte("token-a")), Limits: groupLimit, MaxInflightPushes: 1,
+			"a": {PushTokens: config.Tokens{sha256.Sum256([]byte("token-a"))}, Limits: groupLimit, MaxInflightPushes: 1,
 				Policies: metrics.Policies{Default: metrics.Policy{Counter: metrics.Delta}}},
-			"b": {PushToken: sha256.Sum256([]byte("token-b")), Limits: groupLimit, MaxInflightPushes: 2},
+			"b": {PushTokens: config.Tokens{sha256.Sum256([]byte("token-b"))}, Limits: groupLimit, MaxInflightPushes: 2},
 		},
 	}
 }
@@ -232,7 +232,7 @@ func TestServerAdmissionPrecedesCommit(t *testing.T) {
 		}
 		synctest.Wait()
 		cfg := testConfig()
-		cfg.Groups["c"] = config.Group{PushToken: sha256.Sum256([]byte("token-c")), Limits: cfg.Groups["b"].Limits}
+		cfg.Groups["c"] = config.Group{PushTokens: config.Tokens{sha256.Sum256([]byte("token-c"))}, Limits: cfg.Groups["b"].Limits}
 		if err := s.Reload(cfg); err != nil {
 			t.Fatal(err)
 		}
@@ -271,4 +271,32 @@ func TestPushWaitsForWorkSlot(t *testing.T) {
 			t.Fatalf("waited %v, want the request timeout", waited)
 		}
 	})
+}
+
+func TestTokenSetsAndBasicAuth(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	a := cfg.Groups["a"]
+	a.PushTokens = config.Tokens{sha256.Sum256([]byte("token-a-new")), sha256.Sum256([]byte("token-a-old"))}
+	cfg.Groups["a"] = a
+	s := New(cfg, slog.New(slog.DiscardHandler))
+	for _, token := range []string{"token-a-new", "token-a-old"} {
+		if w := serve(s, request(http.MethodPost, pushA, token, gauge)); w.Code != http.StatusNoContent {
+			t.Fatalf("push with %s = %d", token, w.Code)
+		}
+	}
+	if w := serve(s, request(http.MethodPost, pushA, "token-a", gauge)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("push with a removed token = %d", w.Code)
+	}
+	r := request(http.MethodGet, "/metrics/a", "", "")
+	r.SetBasicAuth("prometheus", "read-token")
+	if w := serve(s, r); w.Code != http.StatusOK {
+		t.Fatalf("basic auth scrape = %d", w.Code)
+	}
+	r = request(http.MethodGet, "/metrics/a", "", "")
+	r.SetBasicAuth("read-token", "")
+	w := serve(s, r)
+	if w.Code != http.StatusUnauthorized || len(w.Header().Values("WWW-Authenticate")) != 2 {
+		t.Fatalf("token as user name = %d, challenges %v", w.Code, w.Header().Values("WWW-Authenticate"))
+	}
 }

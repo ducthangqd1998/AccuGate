@@ -21,8 +21,7 @@ func pushgatewayConfig() config.Config {
 	cfg.Server.MaxRequestBytes = 4096
 	cfg.Server.IdempotencyTTL = time.Minute
 	cfg.Server.MaxIdempotencyKeys = 4
-	cfg.Server.AdminEnabled = true
-	cfg.Server.AdminToken = sha256.Sum256([]byte("admin-token"))
+	cfg.Server.AdminTokens = config.Tokens{sha256.Sum256([]byte("admin-token"))}
 	cfg.GlobalLimits = store.Limits{MaxSeries: 32, MaxBytes: 1 << 16}
 	a := cfg.Groups["a"]
 	a.Limits = store.Limits{MaxSeries: 16, MaxBytes: 1 << 15}
