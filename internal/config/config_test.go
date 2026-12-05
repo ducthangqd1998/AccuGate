@@ -50,6 +50,7 @@ func TestP1PolicyInheritance(t *testing.T) {
   admin_token_env: ADMIN_TOKEN
   discovery_address: 'accugate.local:9091'
   idempotency_ttl: 2m
+  access_log: true
 defaults:
   ttl: 3m
   drop_labels: [run_id]
@@ -87,7 +88,7 @@ groups:
 		t.Fatalf("exact rule = %+v", rule)
 	}
 	if len(cfg.Server.AdminTokens) != 1 || cfg.Server.DiscoveryAddress != "accugate.local:9091" ||
-		cfg.Server.IdempotencyTTL != 2*time.Minute || g.Rate.Burst != 10 {
+		cfg.Server.IdempotencyTTL != 2*time.Minute || g.Rate.Burst != 10 || !cfg.Server.AccessLog {
 		t.Fatal("P1 settings were not loaded")
 	}
 }

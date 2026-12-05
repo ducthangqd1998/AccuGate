@@ -194,6 +194,9 @@
             },
             "request_timeout": {
               "$ref": "#/definitions/duration"
+            },
+            "access_log": {
+              "type": "boolean"
             }
           },
           "oneOf": [
