@@ -52,7 +52,7 @@ Settings are resolved from `defaults` to group overrides and then to exact metri
 | `ttl` | `0s` | Drop inactive series after this interval. Zero disables expiry. |
 | `drop_labels` | `[]` | Strip these labels before series identification. A resulting duplicate rejects the batch. |
 
-Use `groups.<group>.rules.<metric>` to override aggregation mode, TTL or dropped labels. An explicit empty list overrides inherited `drop_labels`. Quotas apply at group and global levels. To rate-limit a group, configure both `rate_limit.requests_per_second` and `rate_limit.burst`. See the [advanced example](../examples/p1.yaml).
+Use `groups.<group>.rules.<metric>` to override aggregation mode, TTL or dropped labels. An explicit empty list overrides inherited `drop_labels`. A rule can also set `max_series` to cap that metric's exported series, counted like the group's `max_series` and no larger than it, so one high-cardinality metric cannot use up the group's quota; a push that would exceed it is rejected with `429` like other quota errors, while updates to existing series are still accepted. Quotas apply at group and global levels. To rate-limit a group, configure both `rate_limit.requests_per_second` and `rate_limit.burst`. See the [advanced example](../examples/p1.yaml).
 
 ## Aggregation modes
 

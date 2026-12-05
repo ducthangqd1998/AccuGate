@@ -66,6 +66,7 @@ groups:
         gauge_mode: latest
         ttl: 0s
         drop_labels: []
+        max_series: 3
 `
 	cfg, err := parse([]byte(yamlText), envOnly(func(name string) (string, bool) {
 		if name == "ADMIN_TOKEN" {
@@ -81,7 +82,8 @@ groups:
 	if base.Gauge != metrics.Min || base.TTL != 3*time.Minute || len(base.DropLabels) != 1 || base.Histogram != metrics.Delta {
 		t.Fatalf("default policy = %+v", base)
 	}
-	if rule.ModeFor(metrics.Gauge) != metrics.Latest || rule.TTL != 0 || len(rule.DropLabels) != 0 || rule.Histogram != metrics.Delta {
+	if rule.ModeFor(metrics.Gauge) != metrics.Latest || rule.TTL != 0 || len(rule.DropLabels) != 0 || rule.Histogram != metrics.Delta ||
+		rule.MaxSeries != 3 || base.MaxSeries != 0 {
 		t.Fatalf("exact rule = %+v", rule)
 	}
 	if len(cfg.Server.AdminTokens) != 1 || cfg.Server.DiscoveryAddress != "accugate.local:9091" ||
@@ -133,6 +135,8 @@ func TestInvalidConfig(t *testing.T) {
 		{"listen port out of range", "request_timeout: 3s", "listen: 'localhost:65536'", "server.listen"},
 		{"unknown name validation", "max_series: 50", "max_series: 50\n  name_validation: ascii", "name_validation"},
 		{"UTF-8 rule under legacy names", "counter_mode: reject", "counter_mode: reject\n    rules:\n      http.requests: {gauge_mode: sum}", "invalid exact metric rule"},
+		{"rule series above group", "counter_mode: reject", "counter_mode: reject\n    rules:\n      jobs_total: {max_series: 26}", "within the group's max_series"},
+		{"zero rule series", "counter_mode: reject", "counter_mode: reject\n    rules:\n      jobs_total: {max_series: 0}", "must be positive"},
 		{"multiple documents", "counter_mode: reject", "counter_mode: reject\n---\nserver: {}", "document"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

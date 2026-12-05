@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -13,6 +14,7 @@ type family struct {
 	help   string
 	mode   metrics.Mode
 	ttl    time.Duration
+	used   int // exported series, as counted by valueUsage
 	series map[string]record
 }
 
@@ -44,6 +46,7 @@ type familyUpdate struct {
 	help    string
 	target  *family
 	fresh   bool
+	used    int // change in the family's exported series
 	series  []record
 	sources []sourceUpdate
 }
@@ -59,6 +62,7 @@ func (u familyUpdate) apply(g *group) {
 		g.families[u.name] = u.target
 	}
 	u.target.help = u.help
+	u.target.used += u.used
 	for _, rec := range u.series {
 		u.target.series[rec.Key] = rec
 		g.scheduleExpiry(rec.expires)
@@ -126,9 +130,13 @@ func stageFamily(current *family, incoming metrics.Family, now time.Time, added 
 		if err != nil {
 			return familyUpdate{}, err
 		}
-		added.add(valueUsage(next.Series))
+		nextUsage := valueUsage(next.Series)
+		added.add(nextUsage)
+		update.used += nextUsage.series
 		if base != nil {
-			added.sub(valueUsage(base.Series))
+			baseUsage := valueUsage(base.Series)
+			added.sub(baseUsage)
+			update.used -= baseUsage.series
 		}
 		if state != nil {
 			sourceKey := in.SourceKey()
@@ -144,6 +152,9 @@ func stageFamily(current *family, incoming metrics.Family, now time.Time, added 
 			staged[in.Key] = len(update.series)
 			update.series = append(update.series, next)
 		}
+	}
+	if limit := incoming.MaxSeries; limit > 0 && update.used > 0 && current.used+update.used > limit {
+		return familyUpdate{}, fmt.Errorf("%d series exceed the metric's max_series of %d: %w", current.used+update.used, limit, ErrQuota)
 	}
 	return update, nil
 }

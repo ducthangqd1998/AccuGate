@@ -12,6 +12,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Push bodies in delimited protobuf, text format 1.0.0 and gzip.
 - UTF-8 metric and label names with `limits.name_validation: utf8`, escaped for scrapers that do not ask for UTF-8.
 - Pushgateway-compatible routes under `/pushgateway/{group}/metrics/job/...` for existing client libraries, with grouping keys, `push_time_seconds` and `DELETE`.
+- `max_series` in metric rules to cap the series of a single metric.
 - `DELETE /api/v1/groups/{group}/series?label=value` to drop finished jobs' series.
 - Basic authentication with the token as password, for clients that only support it.
 - Group scrape tokens that read only their own group.

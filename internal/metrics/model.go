@@ -67,6 +67,9 @@ type Policy struct {
 	Untyped    Mode
 	TTL        time.Duration
 	DropLabels []string
+	// MaxSeries caps the exported series of one metric, counted like the
+	// group's max_series. Zero means only the group limit applies.
+	MaxSeries int
 }
 
 // ModeFor returns the effective mode for a metric type.
@@ -156,10 +159,12 @@ func (s Series) SourceKey() string {
 
 // Family is a normalized metric family.
 type Family struct {
-	Name   string
-	Help   string
-	Kind   Kind
-	Mode   Mode
-	TTL    time.Duration
-	Series []Series
+	Name string
+	Help string
+	Kind Kind
+	Mode Mode
+	TTL  time.Duration
+	// MaxSeries is the policy's per-metric series cap, or zero.
+	MaxSeries int
+	Series    []Series
 }
