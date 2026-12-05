@@ -57,3 +57,52 @@ jobs:
           helm template accugate deploy/helm/accugate --show-only templates/configmap.yaml \
             | sed -n '/accugate.yaml: |/,$p' | tail -n +2 | sed 's/^    //' > "$RUNNER_TEMP/chart.yaml"
           ./accugate --check-config --config "$RUNNER_TEMP/chart.yaml"
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PROMETHEUS_VERSION: 3.16.0
+      # sha256sums.txt of the release, linux-amd64 archive.
+      PROMETHEUS_SHA256: 68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Download Prometheus
+        run: |
+          archive="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/$archive"
+          echo "${PROMETHEUS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "PROMETHEUS_BIN=$RUNNER_TEMP/prometheus-${PROMETHEUS_VERSION}.linux-amd64/prometheus" >> "$GITHUB_ENV"
+      - name: Scrape through Prometheus
+        run: go test -tags=integration -count=1 ./internal/server -run TestPrometheusScrape
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Fuzz parsers
+        run: |
+          for target in FuzzParseScalarBatch FuzzParseClassicBatch FuzzParseProtobuf; do
+            go test -run '^$' -fuzz "^${target}\$" -fuzztime 30s ./internal/metrics
+          done
+      - name: Keep failing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failures
+          path: internal/metrics/testdata/fuzz

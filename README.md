@@ -82,7 +82,10 @@ Other chart options:
 go vet ./...
 go test -race ./...
 PROMETHEUS_BIN=/path/to/prometheus go test -tags=integration ./internal/server -run TestPrometheusScrape
+go test -run '^$' -fuzz '^FuzzParseProtobuf$' -fuzztime 30s ./internal/metrics
 ```
+
+The integration test starts a real Prometheus (CI pins 3.16.0 by checksum) and checks static and discovered targets, classic and native histograms, and a Pushgateway-route push.
 
 See the [architecture](docs/architecture.md), [benchmark results](benchmarks/README.md) and [contribution guide](CONTRIBUTING.md).
 
