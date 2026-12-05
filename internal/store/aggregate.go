@@ -98,11 +98,11 @@ func stageFamily(current *family, incoming metrics.Family, now time.Time, added 
 	}
 
 	// Merging histograms requires one bucket layout per family.
-	var bounds []metrics.Bucket
+	var layout *metrics.Distribution
 	if incoming.Kind == metrics.Histogram && current.mode != metrics.Latest {
-		bounds = incoming.Series[0].Hist.Buckets
+		layout = incoming.Series[0].Hist
 		for _, existing := range current.series {
-			bounds = existing.Hist.Buckets
+			layout = existing.Hist
 			break
 		}
 	}
@@ -112,7 +112,7 @@ func stageFamily(current *family, incoming metrics.Family, now time.Time, added 
 	}
 	staged := make(map[string]int, len(incoming.Series))
 	for _, in := range incoming.Series {
-		if bounds != nil && !sameBounds(bounds, in.Hist.Buckets) {
+		if layout != nil && !metrics.SameLayout(layout, in.Hist) {
 			return familyUpdate{}, ErrConflict
 		}
 		var base *record
@@ -160,14 +160,14 @@ func (r *record) lastSource(key string) (source, bool) {
 func aggregate(base *record, in metrics.Series, mode metrics.Mode, expires time.Time) (record, *source, error) {
 	var state *source
 	if mode == metrics.Cumulative {
-		state = &source{value: in.Value, hist: cloneDistribution(in.Hist), expires: expires}
+		state = &source{value: in.Value, hist: in.Hist.Clone(), expires: expires}
 		if last, ok := base.lastSource(in.SourceKey()); ok {
 			in = increase(in, last)
 		}
 	}
 	if base == nil {
 		in.Labels = slices.Clone(in.Labels)
-		in.Hist = cloneDistribution(in.Hist)
+		in.Hist = in.Hist.Clone()
 		in.Summary = in.Summary.Clone()
 		in.Source = ""
 		return record{Series: in, expires: expires}, state, nil
@@ -177,17 +177,12 @@ func aggregate(base *record, in metrics.Series, mode metrics.Mode, expires time.
 	switch {
 	case mode == metrics.Latest:
 		next.Value = in.Value
-		next.Hist = cloneDistribution(in.Hist)
+		next.Hist = in.Hist.Clone()
 		next.Summary = in.Summary.Clone()
 	case in.Hist != nil: // Delta or Cumulative increase
-		merged := cloneDistribution(in.Hist)
-		merged.Sum += base.Hist.Sum
-		merged.Count += base.Hist.Count
-		if math.IsInf(merged.Sum, 0) || merged.Count > metrics.MaxHistogramCount {
+		merged, ok := base.Hist.Add(in.Hist)
+		if !ok {
 			return record{}, nil, ErrOverflow
-		}
-		for i := range merged.Buckets {
-			merged.Buckets[i].Count += base.Hist.Buckets[i].Count
 		}
 		next.Hist = merged
 	case mode == metrics.Delta || mode == metrics.Cumulative || mode == metrics.Sum:
@@ -213,36 +208,8 @@ func increase(in metrics.Series, last source) metrics.Series {
 		}
 		return in
 	}
-	cur, prev := in.Hist, last.hist
-	if prev == nil || cur.Count < prev.Count || !sameBounds(cur.Buckets, prev.Buckets) {
-		return in
-	}
-	for i := range cur.Buckets {
-		if cur.Buckets[i].Count < prev.Buckets[i].Count {
-			return in
-		}
-	}
-	inc := cloneDistribution(cur)
-	inc.Count -= prev.Count
-	inc.Sum -= prev.Sum
-	for i := range inc.Buckets {
-		inc.Buckets[i].Count -= prev.Buckets[i].Count
-	}
-	in.Hist = inc
+	in.Hist = metrics.Increase(in.Hist, last.hist)
 	return in
-}
-
-func sameBounds(a, b []metrics.Bucket) bool {
-	return slices.EqualFunc(a, b, func(a, b metrics.Bucket) bool { return a.Upper == b.Upper })
-}
-
-func cloneDistribution(hist *metrics.Distribution) *metrics.Distribution {
-	if hist == nil {
-		return nil
-	}
-	copy := *hist
-	copy.Buckets = slices.Clone(hist.Buckets)
-	return &copy
 }
 
 // valueUsage is the quota cost of an exported series.
@@ -253,8 +220,8 @@ func valueUsage(series metrics.Series) usage {
 	}
 	switch {
 	case series.Hist != nil:
-		result.series = len(series.Hist.Buckets) + 2
-		result.bytes += int64(result.series) * 16
+		result.series = series.Hist.Series()
+		result.bytes += int64(result.series)*16 + int64(series.Hist.NativeBuckets())*12
 	case series.Summary != nil:
 		result.series = len(series.Summary.Quantiles) + 2
 		result.bytes += int64(result.series) * 16
@@ -266,7 +233,7 @@ func valueUsage(series metrics.Series) usage {
 func sourceUsage(key string, state source) usage {
 	result := usage{bytes: int64(len(key)) + 16}
 	if state.hist != nil {
-		result.bytes += int64(len(state.hist.Buckets)+2) * 16
+		result.bytes += int64(state.hist.Series())*16 + int64(state.hist.NativeBuckets())*12
 	}
 	return result
 }

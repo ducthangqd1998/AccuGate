@@ -3,10 +3,12 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/ducthangqd1998/AccuGate/internal/metrics"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"google.golang.org/protobuf/encoding/protodelim"
@@ -84,5 +86,50 @@ func TestGzipBodyIsLimitedAfterDecompression(t *testing.T) {
 	r.Header.Set("Content-Encoding", "gzip")
 	if w := serve(s, r); w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expanded gzip body = %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestNativeHistogramScrapeNegotiation(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	group := cfg.Groups["a"]
+	group.Policies.Default.Histogram = metrics.Delta
+	group.Limits.MaxSeries = 4
+	cfg.Groups["a"] = group
+	cfg.ParserLimits.MaxBuckets = 8
+	cfg.ParserLimits.MaxSamples = 16
+	s := New(cfg, slog.New(slog.DiscardHandler))
+	native := &dto.MetricFamily{
+		Name: proto.String("rpc_seconds"), Type: dto.MetricType_HISTOGRAM.Enum(),
+		Metric: []*dto.Metric{{Histogram: &dto.Histogram{
+			SampleCount: proto.Uint64(2), SampleSum: proto.Float64(1), Schema: proto.Int32(0),
+			ZeroThreshold: proto.Float64(0), ZeroCount: proto.Uint64(0),
+			PositiveSpan: []*dto.BucketSpan{{Offset: proto.Int32(1), Length: proto.Uint32(1)}}, PositiveDelta: []int64{2},
+		}}},
+	}
+	for range 2 {
+		r := request(http.MethodPost, pushA, "token-a", protobufBody(t, native))
+		r.Header.Set("Content-Type", string(expfmt.FmtProtoDelim))
+		if w := serve(s, r); w.Code != http.StatusNoContent {
+			t.Fatalf("native push = %d %q", w.Code, w.Body.String())
+		}
+	}
+	r := request(http.MethodGet, "/metrics/a", "read-token", "")
+	r.Header.Set("Accept", "application/vnd.google.protobuf;proto=io.prometheus.client.MetricFamily;encoding=delimited;q=0.6,text/plain;version=0.0.4;q=0.3")
+	w := serve(s, r)
+	if w.Header().Get("Content-Type") != metrics.ProtobufContentType {
+		t.Fatalf("content type = %q", w.Header().Get("Content-Type"))
+	}
+	decoded := &dto.MetricFamily{}
+	if err := expfmt.NewDecoder(w.Body, expfmt.FmtProtoDelim).Decode(decoded); err != nil {
+		t.Fatal(err)
+	}
+	h := decoded.Metric[0].Histogram
+	if h.GetSampleCount() != 4 || len(h.PositiveDelta) != 1 || h.PositiveDelta[0] != 4 {
+		t.Fatalf("merged native histogram = %v", h)
+	}
+	text := serve(s, request(http.MethodGet, "/metrics/a", "read-token", ""))
+	if text.Header().Get("Content-Type") != metrics.ContentType || !strings.Contains(text.Body.String(), "rpc_seconds_count 4\n") {
+		t.Fatalf("text scrape = %q %q", text.Header().Get("Content-Type"), text.Body.String())
 	}
 }
