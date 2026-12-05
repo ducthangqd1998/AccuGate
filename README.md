@@ -9,7 +9,7 @@ Use Go 1.27 or newer and `curl`.
 ```sh
 git clone https://github.com/ducthangqd1998/AccuGate.git
 cd AccuGate
-export BATCH_TOKEN=local-batch-demo CI_TOKEN=local-ci-demo SCRAPE_TOKEN=local-read-demo
+export BATCH_TOKEN=local-batch-demo-token CI_TOKEN=local-ci-demo-token SCRAPE_TOKEN=local-read-demo-token
 go run ./cmd/accugate --check-config --config examples/accugate.yaml
 go run ./cmd/accugate --config examples/accugate.yaml
 ```
@@ -17,7 +17,7 @@ go run ./cmd/accugate --config examples/accugate.yaml
 In another terminal, send a delta and read the accumulated value.
 
 ```sh
-export BATCH_TOKEN=local-batch-demo SCRAPE_TOKEN=local-read-demo
+export BATCH_TOKEN=local-batch-demo-token SCRAPE_TOKEN=local-read-demo-token
 sh examples/push-once.sh 5
 curl --fail-with-body -H "Authorization: Bearer $SCRAPE_TOKEN" \
   http://127.0.0.1:9091/metrics/batch-jobs
@@ -28,7 +28,7 @@ Push with `Content-Type: text/plain; version=0.0.4` and explicit `TYPE` declarat
 For local Prometheus, save the scraper credential in the example credentials file, then check and load the configuration.
 
 ```sh
-(umask 077; printf '%s' 'local-read-demo' > examples/scrape.token)
+(umask 077; printf '%s' 'local-read-demo-token' > examples/scrape.token)
 promtool check config examples/prometheus.yaml
 prometheus --config.file=examples/prometheus.yaml
 ```
@@ -43,7 +43,7 @@ go install github.com/ducthangqd1998/AccuGate/cmd/accugate@latest
 
 ## Configuration
 
-Groups have separate push tokens. A dedicated scrape token grants read access to all groups and self-metrics. Use [examples/accugate.yaml](examples/accugate.yaml) for counters and gauges or [examples/p1.yaml](examples/p1.yaml) for histogram aggregation, rate limiting, retries and group reset. See the [configuration and API reference](docs/configuration.md) for defaults and error behavior.
+Groups have separate push tokens. A dedicated scrape token grants read access to all groups and self-metrics. Tokens must be at least 16 characters; generate production tokens with `openssl rand -hex 32`. Use [examples/accugate.yaml](examples/accugate.yaml) for counters and gauges or [examples/p1.yaml](examples/p1.yaml) for histogram aggregation, rate limiting, retries and group reset. See the [configuration and API reference](docs/configuration.md) for defaults and error behavior.
 
 ```sh
 accugate --check-config --config accugate.yaml
@@ -65,7 +65,7 @@ helm lint deploy/helm/accugate
 helm template accugate deploy/helm/accugate
 ```
 
-Set `image.repository` and `image.tag` to an image available to your nodes. Use a release name starting with a lowercase letter and containing only lowercase letters, digits and hyphens. Set `existingSecret` to a Secret in the release namespace containing the environment variables named in the chart configuration. With empty `config.groups`, the chart creates a default group and expects `BATCH_TOKEN` and `SCRAPE_TOKEN`. Custom groups replace the default group. Use a trusted TLS ingress or network boundary for access to the ClusterIP service. Rolling the one-replica Deployment recreates the Pod and starts with an empty store.
+Set `image.repository` and `image.tag` to an image available to your nodes. Use a release name starting with a lowercase letter and containing only lowercase letters, digits and hyphens. Set `existingSecret` to a Secret in the release namespace containing the environment variables named in the chart configuration. With empty `config.groups`, the chart creates a default group and expects `BATCH_TOKEN` and `SCRAPE_TOKEN`. Custom groups replace the default group. Use a trusted TLS ingress or network boundary for access to the ClusterIP service. The gateway checks the mounted configuration every `reloadInterval` (default `15s`) and applies compatible changes in place, after the kubelet has synced the ConfigMap. Changing `request_timeout`, the concurrency limits or the image rolls the one-replica Deployment, which recreates the Pod and starts with an empty store. A Secret change needs a manual `kubectl rollout restart`.
 
 ## Development
 

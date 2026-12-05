@@ -14,7 +14,8 @@ Pass `--config /path/to/accugate.yaml` to load a configuration file. The default
 | `server.max_idempotency_keys` | `4096` | Maximum number of live retry keys across groups. |
 | `server.max_request_bytes` | `262144` | Maximum push body size. |
 | `server.max_samples_per_push` | `1000` | Maximum input samples per push, including classic histogram components. |
-| `server.max_concurrent_pushes` | `8` | Concurrent push requests admitted across all groups. |
+| `server.max_inflight_pushes` | `32` | Push requests admitted across all groups, including those still sending their body. Bounds buffered bodies to this many times `max_request_bytes`. |
+| `server.max_concurrent_pushes` | `8` | Pushes parsing and committing at once across all groups. A push waits for a slot after its body is read, up to `request_timeout`. |
 | `server.max_concurrent_scrapes` | `2` | Concurrent group scrapes admitted across all groups. |
 | `server.request_timeout` | `10s` | HTTP read and write timeout. |
 | `limits.max_series` | `50000` | Global limit on exported series. |
@@ -28,7 +29,7 @@ Pass `--config /path/to/accugate.yaml` to load a configuration file. The default
 
 ## Groups and policies
 
-Each group requires `token_env` pointing to its push credential. Use distinct tokens for each group, the scraper and the optional admin. Configuration contains variable names. Secret values are loaded from the environment.
+Each group requires `token_env` pointing to its push credential. Use distinct tokens for each group, the scraper and the optional admin. Each token must be at least 16 characters of `A-Z a-z 0-9 . _ ~ + / -`, optionally followed by `=` padding. Generate production tokens with at least 32 random bytes, for example `openssl rand -hex 32`. Configuration contains variable names. Secret values are loaded from the environment.
 
 Settings are resolved from `defaults` to group overrides and then to exact metric-name rules.
 
@@ -36,6 +37,7 @@ Settings are resolved from `defaults` to group overrides and then to exact metri
 | --- | --- | --- |
 | `max_series` | `10000` | Group series limit, capped by the corresponding global limit. |
 | `max_state_bytes` | `16777216` | Group logical memory limit, capped by the corresponding global limit. |
+| `max_inflight_pushes` | `4` | Admitted pushes for the group, capped by `server.max_inflight_pushes`. A slow or busy producer can only exhaust its own group's slots. |
 | `counter_mode` | `reject` | Set `delta` to sum increments. |
 | `histogram_mode` | `reject` | Set `delta` to merge classic histograms with matching bucket boundaries. |
 | `gauge_mode` | `latest` | Choose `latest`, `sum`, `min` or `max`. |
@@ -52,20 +54,20 @@ Supply `Authorization: Bearer <token>` for push, scrape, discovery and reset req
 | --- | --- | --- |
 | `POST /api/v1/groups/{group}/push` | Group push token | `204` after committing the whole batch in memory. |
 | `GET /metrics/{group}` | Scrape token | `200` with the group's Prometheus text metrics. |
-| `GET /metrics` | Scrape token | `200` with AccuGate runtime and operation metrics. |
+| `GET /metrics` | Scrape token | `200` with AccuGate runtime and operation metrics, including push outcomes and series and byte usage against limits per group. |
 | `GET /service-discovery` | Scrape token | `200` with Prometheus target groups as JSON when enabled. |
 | `POST /api/v1/admin/groups/{group}/reset` | Admin token | `204` after removing the group's metrics and retry keys when enabled. |
 | `GET /healthz`, `GET /readyz` | Public probes | `200` when the corresponding probe passes. |
 
 Push request bodies use `Content-Type: text/plain; version=0.0.4`. Provide an explicit `TYPE` for each family. Sample timestamps are unsupported. Submit counter increments and include the `+Inf` bucket, `_sum` and `_count` in each histogram batch.
 
-Errors use HTTP status codes and short text messages. Invalid input or policy returns `400`. Missing or invalid credentials return `401` for protected routes. An unknown group or disabled endpoint can return `404`. An oversized body returns `413` and an unsupported format or encoding returns `415`. A conflicting live retry key returns `409`. Rate limits and quota exhaustion return `429`. Full admission or a replaced configuration during push processing can return `503` before commit.
+Errors use HTTP status codes and short text messages. Invalid input or policy returns `400`. Missing or invalid credentials return `401` for protected routes. A push to an unknown group also returns `401`, so group names cannot be probed without a credential. An unknown scrape group or a disabled endpoint can return `404`. An oversized body returns `413` and an unsupported format or encoding returns `415`. A conflicting live retry key returns `409`. Rate limits and quota exhaustion return `429`. Full admission, shutdown, a canceled request or a replaced configuration during push processing can return `503` before commit.
 
 ## Retry, reload and discovery
 
 Set a positive `server.idempotency_ttl` to enable `Idempotency-Key`. Retry a batch with identical bytes and the same key within its window. A group reset or process restart clears its keys.
 
-Send `SIGHUP` after editing the YAML. Compatible changes preserve live aggregates. The service rejects changes that reinterpret live data, remove groups with retained state or reduce quotas below usage. Listener address, timeouts and concurrency slots are startup settings. To pick up new token values in the process environment, restart with the updated environment.
+Send `SIGHUP` after editing the YAML, or start with `--reload-interval 15s` to reload automatically when the file content changes. Polling compares file contents, so it also detects ConfigMap volume updates. A rejected file is logged once and the previous configuration stays active. Compatible changes preserve live aggregates. Expired series do not count as live data. The service rejects changes that reinterpret live data, remove groups with retained state or reduce quotas below usage. Listener address, `request_timeout`, `server.max_inflight_pushes`, `server.max_concurrent_pushes` and `server.max_concurrent_scrapes` are startup settings. Group `max_inflight_pushes` can be reloaded. To pick up new token values in the process environment, restart with the updated environment.
 
 For HTTP discovery, use the address that Prometheus can reach. Configure authorization for both the discovery request and each scrape. The discovery response sets `__metrics_path__` and `accugate_group`.
 
