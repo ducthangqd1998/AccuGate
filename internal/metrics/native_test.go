@@ -23,15 +23,15 @@ var nativeLimits = func() Limits {
 
 func nativeFamily(h *dto.Histogram) *dto.MetricFamily {
 	return &dto.MetricFamily{
-		Name: proto.String("rpc_seconds"), Type: dto.MetricType_HISTOGRAM.Enum(),
+		Name: new("rpc_seconds"), Type: dto.MetricType_HISTOGRAM.Enum(),
 		Metric: []*dto.Metric{{Histogram: h}},
 	}
 }
 
 func sampleNative() *dto.Histogram {
 	return &dto.Histogram{
-		SampleCount: proto.Uint64(5), SampleSum: proto.Float64(2.5),
-		Schema: proto.Int32(3), ZeroThreshold: proto.Float64(1e-128), ZeroCount: proto.Uint64(1),
+		SampleCount: proto.Uint64(5), SampleSum: new(2.5),
+		Schema: proto.Int32(3), ZeroThreshold: new(1e-128), ZeroCount: proto.Uint64(1),
 		PositiveSpan:  []*dto.BucketSpan{{Offset: proto.Int32(0), Length: proto.Uint32(2)}, {Offset: proto.Int32(2), Length: proto.Uint32(1)}},
 		PositiveDelta: []int64{1, 1, -1},
 	}

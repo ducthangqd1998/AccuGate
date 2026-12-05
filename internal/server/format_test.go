@@ -43,7 +43,7 @@ func protobufBody(t *testing.T, families ...*dto.MetricFamily) string {
 func TestPushFormats(t *testing.T) {
 	t.Parallel()
 	counter := &dto.MetricFamily{
-		Name: proto.String("jobs_total"), Type: dto.MetricType_COUNTER.Enum(),
+		Name: new("jobs_total"), Type: dto.MetricType_COUNTER.Enum(),
 		Metric: []*dto.Metric{{Counter: &dto.Counter{Value: proto.Float64(4)}}},
 	}
 	for _, tt := range []struct {
@@ -100,7 +100,7 @@ func TestNativeHistogramScrapeNegotiation(t *testing.T) {
 	cfg.ParserLimits.MaxSamples = 16
 	s := New(cfg, slog.New(slog.DiscardHandler))
 	native := &dto.MetricFamily{
-		Name: proto.String("rpc_seconds"), Type: dto.MetricType_HISTOGRAM.Enum(),
+		Name: new("rpc_seconds"), Type: dto.MetricType_HISTOGRAM.Enum(),
 		Metric: []*dto.Metric{{Histogram: &dto.Histogram{
 			SampleCount: proto.Uint64(2), SampleSum: proto.Float64(1), Schema: proto.Int32(0),
 			ZeroThreshold: proto.Float64(0), ZeroCount: proto.Uint64(0),

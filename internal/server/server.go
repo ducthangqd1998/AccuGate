@@ -326,7 +326,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, gzipped bool)
 		if err != nil {
 			return nil, tooLarge(err)
 		}
-		defer zr.Close() //nolint:errcheck // only reports errors already returned by Read
+		defer zr.Close()
 		body = io.LimitReader(zr, limit+1)
 	}
 	data, err := io.ReadAll(body)
