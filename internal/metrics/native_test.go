@@ -171,3 +171,31 @@ func TestNativeAddAndIncrease(t *testing.T) {
 		t.Fatal("different schemas reported mergeable")
 	}
 }
+
+func FuzzParseProtobuf(f *testing.F) {
+	name, help := "c_total", "Count."
+	counter := dto.MetricType_COUNTER
+	value := 2.5
+	f.Add(encodeProtobuf(f, nativeFamily(sampleNative())))
+	f.Add(encodeProtobuf(f, &dto.MetricFamily{Name: &name, Help: &help, Type: &counter,
+		Metric: []*dto.Metric{{Counter: &dto.Counter{Value: &value}}}}))
+	limits := testLimits
+	limits.MaxBuckets = 16
+	policies := Policies{Default: Policy{Counter: Delta, Histogram: Delta, Gauge: Latest, Summary: Latest, Untyped: Latest}}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 4096 {
+			return
+		}
+		batch, _, err := Parse(data, Protobuf, limits, policies, nil)
+		if err != nil {
+			return
+		}
+		var encoded bytes.Buffer
+		if err := Write(&encoded, batch, Protobuf); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Parse(encoded.Bytes(), Protobuf, limits, policies, nil); err != nil {
+			t.Fatalf("failed to parse own exposition: %v", err)
+		}
+	})
+}

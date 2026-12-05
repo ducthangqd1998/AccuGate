@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -8,20 +9,23 @@ import (
 	"math"
 
 	dto "github.com/prometheus/client_model/go"
-	"github.com/prometheus/common/expfmt"
+	"google.golang.org/protobuf/encoding/protodelim"
 )
 
 // parseProtobuf decodes length-delimited MetricFamily messages. Unlike the
 // text format, each message carries complete metrics, so histograms need no
 // second pass.
 func parseProtobuf(body []byte, limits Limits, policies Policies, grouping []Label) ([]Family, int, error) {
-	decoder := expfmt.NewDecoder(bytes.NewReader(body), expfmt.FmtProtoDelim)
+	reader := bufio.NewReader(bytes.NewReader(body))
+	// A message cannot be longer than the body. Without this bound a forged
+	// length prefix makes the decoder allocate that many bytes up front.
+	decoder := protodelim.UnmarshalOptions{MaxSize: int64(len(body))}
 	var families []*dto.MetricFamily
 	seen := make(map[string]struct{})
 	var count int
 	for {
 		raw := &dto.MetricFamily{}
-		if err := decoder.Decode(raw); errors.Is(err, io.EOF) {
+		if err := decoder.UnmarshalFrom(reader, raw); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
 			return nil, count, fmt.Errorf("invalid Prometheus protobuf: %w", err)
