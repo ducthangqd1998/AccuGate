@@ -14,7 +14,7 @@ import (
 // parseProtobuf decodes length-delimited MetricFamily messages. Unlike the
 // text format, each message carries complete metrics, so histograms need no
 // second pass.
-func parseProtobuf(body []byte, limits Limits, policies Policies) ([]Family, int, error) {
+func parseProtobuf(body []byte, limits Limits, policies Policies, grouping []Label) ([]Family, int, error) {
 	decoder := expfmt.NewDecoder(bytes.NewReader(body), expfmt.FmtProtoDelim)
 	var families []*dto.MetricFamily
 	seen := make(map[string]struct{})
@@ -33,6 +33,7 @@ func parseProtobuf(body []byte, limits Limits, policies Policies) ([]Family, int
 			return nil, count, fmt.Errorf("metric %q: duplicate metric family", raw.GetName())
 		}
 		seen[raw.GetName()] = struct{}{}
+		setGrouping(raw, grouping)
 		count += sampleCount(raw)
 		if count > limits.MaxSamples {
 			return nil, count, errors.New("batch exceeds the sample limit")

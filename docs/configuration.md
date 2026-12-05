@@ -61,11 +61,13 @@ In `cumulative` mode, several sources of one exported series may appear in one b
 
 ## HTTP endpoints
 
-Supply `Authorization: Bearer <token>` for push, scrape, discovery and reset requests, using the appropriate token.
+Supply `Authorization: Bearer <token>` for push, scrape, discovery and reset requests, using the appropriate token. Basic authentication is also accepted with the token as the password and any user name, for clients that only support it.
 
 | Method and path | Authorization | Success |
 | --- | --- | --- |
 | `POST /api/v1/groups/{group}/push` | Group push token | `204` after committing the whole batch in memory. |
+| `PUT` or `POST /pushgateway/{group}/metrics/job/{job}{/label/value}` | Group push token | `200` after committing the batch with the grouping key's labels. |
+| `DELETE /pushgateway/{group}/metrics/job/{job}{/label/value}` | Group push token or admin token | `202` after removing the grouping key's series. |
 | `GET /metrics/{group}` | Scrape token | `200` with the group's metrics, as delimited protobuf when the scraper prefers it and as text otherwise. |
 | `GET /metrics` | Scrape token | `200` with AccuGate runtime and operation metrics, including push outcomes, series and byte usage against limits, and `accugate_group_last_push_timestamp_seconds` per group. Alert on `time() - accugate_group_last_push_timestamp_seconds` to detect jobs that stopped pushing. |
 | `GET /service-discovery` | Scrape token | `200` with Prometheus target groups as JSON when enabled. |
@@ -77,6 +79,28 @@ Push request bodies use the Prometheus text format (`Content-Type: text/plain; v
 Native histograms are accepted through protobuf with integer counts and schemas -4 to 8; custom-bucket and float histograms are rejected. Populated native buckets count toward `max_histogram_buckets`, and a native histogram counts as one series plus its classic buckets, if any. Prometheus receives native buckets when it scrapes with protobuf, which it requests when native histogram ingestion is enabled; a text scrape carries only the count, sum and classic buckets.
 
 Errors use HTTP status codes and short text messages. Invalid input or policy returns `400`. Missing or invalid credentials return `401` for protected routes. A push to an unknown group also returns `401`, so group names cannot be probed without a credential. An unknown scrape group or a disabled endpoint can return `404`. An oversized body returns `413` and an unsupported format or encoding returns `415`. A conflicting live retry key returns `409`. Rate limits and quota exhaustion return `429`. Full admission, shutdown, a canceled request or a replaced configuration during push processing can return `503` before commit.
+
+## Pushgateway compatibility
+
+Pushgateway clients can push to a group by using `http://<accugate>/pushgateway/<group>` as the Pushgateway URL. With the Go client:
+
+```go
+err := push.New("http://accugate:9091/pushgateway/batch-jobs", "nightly-report").
+	Grouping("shard", "1").
+	BasicAuth("accugate", os.Getenv("BATCH_TOKEN")).
+	Collector(processed).
+	Push()
+```
+
+The grouping key's labels are set on every pushed sample and replace pushed labels of the same name, before `drop_labels` apply. Values are URL path segments; a label name ending in `@base64` carries a URL-safe base64 value, which clients use for values containing `/` and for empty values. An empty value removes the label. AccuGate also records `push_time_seconds` with the grouping key's labels, minus dropped labels, at each successful push; a body cannot set that metric itself. An `Idempotency-Key` covers the grouping key as well as the body.
+
+These routes differ from the Pushgateway in a few ways:
+
+- `PUT` and `POST` both aggregate according to the group's policies. Neither replaces the metrics a grouping key pushed before; use `latest` modes for Pushgateway-like replacement, and `DELETE` to remove a grouping key.
+- `DELETE` removes every series that carries all of the grouping key's labels, including series of longer grouping keys. A label in `drop_labels` is not stored on series, so for a `cumulative` family `DELETE` only forgets the matching sources and keeps the totals they contributed.
+- `push_time_seconds` is a gauge of the group; there is no `push_failure_time_seconds`.
+
+Because the grouping key labels become target-independent sample labels, configure the scrape job with `honor_labels: true` if `job` and `instance` from the grouping key must win over the target's labels.
 
 ## Retry, reload and discovery
 

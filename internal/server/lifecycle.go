@@ -183,7 +183,9 @@ func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func requestKey(header http.Header, cfg config.Server, body []byte) (store.Request, error) {
+// requestKey reads the Idempotency-Key header. The digest covers the body and
+// scope, a Pushgateway grouping key, so a retry must target the same key.
+func requestKey(header http.Header, cfg config.Server, scope string, body []byte) (store.Request, error) {
 	values := header.Values("Idempotency-Key")
 	if len(values) == 0 {
 		return store.Request{}, nil
@@ -200,7 +202,11 @@ func requestKey(header http.Header, cfg config.Server, body []byte) (store.Reque
 			return store.Request{}, errors.New("idempotency key contains unsupported characters")
 		}
 	}
-	return store.Request{Key: key, Digest: sha256.Sum256(body), TTL: cfg.IdempotencyTTL, MaxKeys: cfg.MaxIdempotencyKeys}, nil
+	digest := sha256.New()
+	digest.Write([]byte(scope))
+	digest.Write([]byte{0})
+	digest.Write(body)
+	return store.Request{Key: key, Digest: [sha256.Size]byte(digest.Sum(nil)), TTL: cfg.IdempotencyTTL, MaxKeys: cfg.MaxIdempotencyKeys}, nil
 }
 
 func (s *Server) checkReplay(cfg *runtimeConfig, name string, req store.Request) (bool, error) {

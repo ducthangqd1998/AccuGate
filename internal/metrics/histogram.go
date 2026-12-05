@@ -49,7 +49,7 @@ type histogramSeries struct {
 	hasSum   bool
 }
 
-func parseHistograms(body []byte, limits Limits, policies Policies, typed map[string]*dto.MetricFamily) ([]Family, int, error) {
+func parseHistograms(body []byte, limits Limits, policies Policies, typed map[string]*dto.MetricFamily, grouping []Label) ([]Family, int, error) {
 	for name, meta := range typed {
 		if _, err := acceptMode(Histogram, policies.For(name)); err != nil {
 			return nil, 0, fmt.Errorf("metric %q: %w", name, err)
@@ -63,6 +63,9 @@ func parseHistograms(body []byte, limits Limits, policies Policies, typed map[st
 	raw, err := flatFamilies(body)
 	if err != nil {
 		return nil, 0, err
+	}
+	for _, family := range raw {
+		setGrouping(family, grouping)
 	}
 
 	result := make([]Family, 0, len(typed))

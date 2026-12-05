@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"testing/synctest"
@@ -168,5 +169,50 @@ func TestSummaryLatestAndUntypedSum(t *testing.T) {
 	}
 	if err := st.Apply(t.Context(), "a", parseMode(t, "# TYPE s_count gauge\ns_count 1\n", metrics.Policy{})); err == nil {
 		t.Fatal("a gauge reused a summary component name")
+	}
+}
+
+func TestDeleteRemovesSeriesAndForgetsSources(t *testing.T) {
+	t.Parallel()
+	lim := Limits{MaxSeries: 8, MaxBytes: 4096}
+	st := New(lim, map[string]Limits{"a": lim, "b": lim})
+	policy := metrics.Policy{Counter: metrics.Cumulative, Gauge: metrics.Latest, DropLabels: []string{"pod"}}
+	push := func(text string) {
+		t.Helper()
+		if err := st.Apply(t.Context(), "a", parseMode(t, text, policy)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push("# TYPE c_total counter\nc_total{pod=\"p1\",job=\"x\"} 10\nc_total{pod=\"p2\",job=\"x\"} 5\n")
+	push("# TYPE depth gauge\ndepth{job=\"x\"} 1\ndepth{job=\"y\"} 2\n")
+	before := st.Usage()[0].Bytes
+
+	// A pod is dropped from the series, so deleting it only forgets its source.
+	if n, err := st.Delete("a", []metrics.Label{{Name: "pod", Value: "p1"}}); err != nil || n != 0 {
+		t.Fatalf("delete source = %d, %v", n, err)
+	}
+	if after := st.Usage()[0].Bytes; after >= before {
+		t.Fatalf("forgetting a source kept its bytes: %d -> %d", before, after)
+	}
+	push("# TYPE c_total counter\nc_total{pod=\"p1\",job=\"x\"} 10\n")
+	if got := snapshot(t, st, "a")[0].Series[0].Value; got != 25 {
+		t.Fatalf("total after a forgotten source returns = %v, want 25", got)
+	}
+
+	if n, err := st.Delete("a", []metrics.Label{{Name: "job", Value: "x"}}); err != nil || n != 2 {
+		t.Fatalf("delete job x = %d, %v", n, err)
+	}
+	got := snapshot(t, st, "a")
+	if len(got) != 1 || got[0].Name != "depth" || len(got[0].Series) != 1 || st.ActiveSeries() != 1 {
+		t.Fatalf("after delete = %+v", got)
+	}
+	if n, err := st.Delete("a", nil); err != nil || n != 1 {
+		t.Fatalf("delete all = %d, %v", n, err)
+	}
+	if u := st.Usage()[0]; u.Series != 0 || u.Bytes != 0 {
+		t.Fatalf("usage after deleting everything = %+v", u)
+	}
+	if _, err := st.Delete("missing", nil); !errors.Is(err, ErrUnknownGroup) {
+		t.Fatalf("unknown group = %v", err)
 	}
 }

@@ -27,7 +27,7 @@ func nativePush(t *testing.T, policy metrics.Policy, schema int32, count uint64,
 	}
 	limits := parseLimits
 	limits.MaxBuckets = 8
-	out, _, err := metrics.Parse(buf.Bytes(), metrics.Protobuf, limits, metrics.Policies{Default: policy})
+	out, _, err := metrics.Parse(buf.Bytes(), metrics.Protobuf, limits, metrics.Policies{Default: policy}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

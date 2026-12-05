@@ -58,7 +58,7 @@ func TestSpanRoundTrip(t *testing.T) {
 func TestParseNativeHistogram(t *testing.T) {
 	t.Parallel()
 	policies := Policies{Default: Policy{Histogram: Delta}}
-	batch, count, err := Parse(encodeProtobuf(t, nativeFamily(sampleNative())), Protobuf, nativeLimits, policies)
+	batch, count, err := Parse(encodeProtobuf(t, nativeFamily(sampleNative())), Protobuf, nativeLimits, policies, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestEmptyNativeHistogramStaysNative(t *testing.T) {
 	t.Parallel()
 	empty := &dto.Histogram{SampleCount: proto.Uint64(0), SampleSum: proto.Float64(0), Schema: proto.Int32(0),
 		PositiveSpan: []*dto.BucketSpan{{Offset: proto.Int32(0), Length: proto.Uint32(0)}}}
-	batch, _, err := Parse(encodeProtobuf(t, nativeFamily(empty)), Protobuf, nativeLimits, Policies{Default: Policy{Histogram: Latest}})
+	batch, _, err := Parse(encodeProtobuf(t, nativeFamily(empty)), Protobuf, nativeLimits, Policies{Default: Policy{Histogram: Latest}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestInvalidNativeHistograms(t *testing.T) {
 			t.Parallel()
 			h := sampleNative()
 			tt.mutate(h)
-			_, _, err := Parse(encodeProtobuf(t, nativeFamily(h)), Protobuf, nativeLimits, policies)
+			_, _, err := Parse(encodeProtobuf(t, nativeFamily(h)), Protobuf, nativeLimits, policies, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.reason) {
 				t.Fatalf("error = %v, want %q", err, tt.reason)
 			}
