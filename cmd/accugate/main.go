@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -31,13 +32,21 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	flags := flag.NewFlagSet("accugate", flag.ContinueOnError)
 	path := flags.String("config", "accugate.yaml", "path to the YAML configuration")
 	checkConfig := flags.Bool("check-config", false, "validate configuration and credentials without starting the server")
+	reloadInterval := flags.Duration("reload-interval", 0, "reload the configuration file when its content changes, checked at this interval (0 disables; SIGHUP always reloads)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() > 0 {
 		return errors.New("unexpected positional arguments")
 	}
-	cfg, err := config.Load(*path)
+	if *reloadInterval < 0 {
+		return errors.New("reload-interval must not be negative")
+	}
+	data, err := os.ReadFile(*path)
+	if err != nil {
+		return fmt.Errorf("read configuration: %w", err)
+	}
+	cfg, err := config.LoadBytes(data)
 	if err != nil {
 		return err
 	}
@@ -64,6 +73,13 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	done := make(chan error, 1)
 	go func() { done <- httpServer.Serve(listener) }()
 
+	watcher := configWatcher{path: *path, seen: sha256.Sum256(data), handler: handler, logger: logger}
+	var poll <-chan time.Time
+	if *reloadInterval > 0 {
+		ticker := time.NewTicker(*reloadInterval)
+		defer ticker.Stop()
+		poll = ticker.C
+	}
 	sweep := time.NewTicker(time.Second)
 	defer sweep.Stop()
 	for {
@@ -73,20 +89,51 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 		case <-sweep.C:
 			handler.Expire(time.Now())
 		case <-reload:
-			next, err := config.Load(*path)
-			if err == nil {
-				err = handler.Reload(next)
-			}
-			if err != nil {
-				logger.Warn("configuration reload rejected", "error", err)
-			} else {
-				logger.Info("configuration reloaded")
-			}
+			watcher.reload(true)
+		case <-poll:
+			watcher.reload(false)
 		case <-ctx.Done():
 			handler.BeginShutdown()
 			return shutdownHTTP(ctx, httpServer, done)
 		}
 	}
+}
+
+// configWatcher applies configuration file changes. Polling compares content
+// digests, which also detects the atomic symlink swap of a Kubernetes
+// ConfigMap volume, and reports a rejected or unreadable file once per change.
+type configWatcher struct {
+	path    string
+	seen    [sha256.Size]byte
+	readErr bool
+	handler *server.Server
+	logger  *slog.Logger
+}
+
+func (c *configWatcher) reload(forced bool) {
+	data, err := os.ReadFile(c.path)
+	if err != nil {
+		if forced || !c.readErr {
+			c.logger.Warn("configuration reload rejected", "error", fmt.Errorf("read configuration: %w", err))
+		}
+		c.readErr = true
+		return
+	}
+	c.readErr = false
+	digest := sha256.Sum256(data)
+	if !forced && digest == c.seen {
+		return
+	}
+	c.seen = digest
+	next, err := config.LoadBytes(data)
+	if err == nil {
+		err = c.handler.Reload(next)
+	}
+	if err != nil {
+		c.logger.Warn("configuration reload rejected", "error", err)
+		return
+	}
+	c.logger.Info("configuration reloaded", "groups", len(next.Groups))
 }
 
 func shutdownHTTP(ctx context.Context, httpServer *http.Server, done <-chan error) error {

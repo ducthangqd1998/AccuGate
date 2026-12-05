@@ -27,7 +27,7 @@ groups:
 `
 
 func testEnv(name string) (string, bool) {
-	values := map[string]string{"SCRAPE_TOKEN": "read-token", "BATCH_TOKEN": "batch-token", "CI_TOKEN": "ci-token"}
+	values := map[string]string{"SCRAPE_TOKEN": "scrape-read-token", "BATCH_TOKEN": "batch-push-token", "CI_TOKEN": "ci-push-token-01", "SHORT_TOKEN": "short-token"}
 	value, ok := values[name]
 	return value, ok
 }
@@ -58,7 +58,7 @@ groups:
 `
 	cfg, err := parse([]byte(yamlText), func(name string) (string, bool) {
 		if name == "ADMIN_TOKEN" {
-			return "admin-secret", true
+			return "admin-reset-secret", true
 		}
 		return testEnv(name)
 	})
@@ -91,10 +91,13 @@ func TestConfigInheritance(t *testing.T) {
 	if cfg.GlobalLimits.MaxSeries != 50 || cfg.Groups["batch"].Limits.MaxSeries != 12 || cfg.Groups["ci"].Limits.MaxSeries != 25 {
 		t.Fatal("limits were not inherited or overridden")
 	}
+	if cfg.Server.MaxInflightPushes != 32 || cfg.Groups["batch"].MaxInflightPushes != 4 {
+		t.Fatalf("inflight defaults: server %d, group %d", cfg.Server.MaxInflightPushes, cfg.Groups["batch"].MaxInflightPushes)
+	}
 	if !cfg.Groups["batch"].Policies.Default.CounterDelta || cfg.Groups["ci"].Policies.Default.CounterDelta {
 		t.Fatal("counter mode was not inherited or overridden")
 	}
-	if cfg.Groups["batch"].PushToken != sha256.Sum256([]byte("batch-token")) {
+	if cfg.Groups["batch"].PushToken != sha256.Sum256([]byte("batch-push-token")) {
 		t.Fatal("wrong push credential digest")
 	}
 }
@@ -106,9 +109,12 @@ func TestInvalidConfig(t *testing.T) {
 		{"unknown group field", "token_env: CI_TOKEN", "token_env: CI_TOKEN\n    typo: true", "typo"},
 		{"duplicate key", "max_series: 50", "max_series: 50\n  max_series: 51", "max_series"},
 		{"empty credential", "token_env: CI_TOKEN", "token_env: UNKNOWN_TOKEN", "UNKNOWN_TOKEN"},
+		{"short credential", "token_env: CI_TOKEN", "token_env: SHORT_TOKEN", "at least 16 characters"},
 		{"credential reuse", "token_env: CI_TOKEN", "token_env: SCRAPE_TOKEN", "reuses a token"},
 		{"zero group override", "max_series: 12", "max_series: 0", "limits must be positive"},
 		{"above global", "max_series: 12", "max_series: 51", "within the global limits"},
+		{"group inflight above server", "max_series: 12", "max_series: 12\n    max_inflight_pushes: 33", "max_inflight_pushes"},
+		{"zero server inflight", "request_timeout: 3s", "request_timeout: 3s\n  max_inflight_pushes: 0", "positive request limits"},
 		{"invalid group", "  ci:", "  a.b:", "invalid group name"},
 		{"invalid counter mode", "counter_mode: reject", "counter_mode: cumulative", "delta or reject"},
 		{"negative timeout", "request_timeout: 3s", "request_timeout: -3s", "positive request limits"},

@@ -19,6 +19,10 @@ import (
 const (
 	defaultMaxSeries     = 10000
 	defaultMaxStateBytes = 16 << 20
+	defaultMaxInflight   = 4
+	// MinTokenBytes rejects trivially guessable credentials. Generate tokens
+	// with at least 32 random bytes in production.
+	MinTokenBytes = 16
 )
 
 var (
@@ -37,7 +41,8 @@ type Server struct {
 	IdempotencyTTL       time.Duration
 	MaxIdempotencyKeys   int
 	MaxRequestBytes      int64
-	MaxConcurrentPushes  int
+	MaxInflightPushes    int // admitted pushes, including reading the body
+	MaxConcurrentPushes  int // pushes parsing and committing at once
 	MaxConcurrentScrapes int
 	RequestTimeout       time.Duration
 }
@@ -47,6 +52,9 @@ type Group struct {
 	Policies  metrics.Policies
 	Limits    store.Limits
 	Rate      Rate
+	// MaxInflightPushes caps the group's admitted pushes so one slow or busy
+	// producer cannot take every server slot. Zero means no group cap.
+	MaxInflightPushes int
 }
 
 type Rate struct {
@@ -70,6 +78,7 @@ type serverYAML struct {
 	MaxIdempotencyKeys   int           `yaml:"max_idempotency_keys"`
 	MaxRequestBytes      int64         `yaml:"max_request_bytes"`
 	MaxSamplesPerPush    int           `yaml:"max_samples_per_push"`
+	MaxInflightPushes    int           `yaml:"max_inflight_pushes"`
 	MaxConcurrentPushes  int           `yaml:"max_concurrent_pushes"`
 	MaxConcurrentScrapes int           `yaml:"max_concurrent_scrapes"`
 	RequestTimeout       time.Duration `yaml:"request_timeout"`
@@ -87,9 +96,10 @@ type limitsYAML struct {
 }
 
 type policyYAML struct {
-	MaxSeries       *int   `yaml:"max_series"`
-	MaxStateBytes   *int64 `yaml:"max_state_bytes"`
-	aggregationYAML `yaml:",inline"`
+	MaxSeries         *int   `yaml:"max_series"`
+	MaxStateBytes     *int64 `yaml:"max_state_bytes"`
+	MaxInflightPushes *int   `yaml:"max_inflight_pushes"`
+	aggregationYAML   `yaml:",inline"`
 }
 
 type aggregationYAML struct {
@@ -119,6 +129,12 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("read configuration: %w", err)
 	}
+	return LoadBytes(data)
+}
+
+// LoadBytes parses configuration that was already read from disk and
+// resolves credentials from the process environment.
+func LoadBytes(data []byte) (Config, error) {
 	return parse(data, os.LookupEnv)
 }
 
@@ -126,7 +142,7 @@ func parse(data []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 	raw := fileYAML{
 		Server: serverYAML{
 			Listen: "127.0.0.1:9091", MaxRequestBytes: 256 << 10, MaxSamplesPerPush: 1000,
-			MaxConcurrentPushes: 8, MaxConcurrentScrapes: 2, RequestTimeout: 10 * time.Second,
+			MaxInflightPushes: 32, MaxConcurrentPushes: 8, MaxConcurrentScrapes: 2, RequestTimeout: 10 * time.Second,
 			MaxIdempotencyKeys: 4096,
 		},
 		Limits: limitsYAML{
@@ -142,7 +158,7 @@ func parse(data []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 	srv := raw.Server
 	lim := raw.Limits
 	if srv.Listen == "" || srv.MaxRequestBytes <= 0 || srv.MaxSamplesPerPush <= 0 ||
-		srv.MaxConcurrentPushes <= 0 || srv.MaxConcurrentScrapes <= 0 || srv.RequestTimeout <= 0 {
+		srv.MaxInflightPushes <= 0 || srv.MaxConcurrentPushes <= 0 || srv.MaxConcurrentScrapes <= 0 || srv.RequestTimeout <= 0 {
 		return Config{}, errors.New("server requires a listen address and positive request limits and timeout")
 	}
 	_, port, err := net.SplitHostPort(srv.Listen)
@@ -185,8 +201,8 @@ func parse(data []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 	base := Group{Limits: store.Limits{
 		MaxSeries: min(defaultMaxSeries, global.MaxSeries),
 		MaxBytes:  min(defaultMaxStateBytes, global.MaxBytes),
-	}}
-	defaults, err := resolvePolicy(base, raw.Defaults, global)
+	}, MaxInflightPushes: min(defaultMaxInflight, srv.MaxInflightPushes)}
+	defaults, err := resolvePolicy(base, raw.Defaults, global, srv.MaxInflightPushes)
 	if err != nil {
 		return Config{}, fmt.Errorf("group defaults: %w", err)
 	}
@@ -200,7 +216,7 @@ func parse(data []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 		if !groupNamePattern.MatchString(name) {
 			return Config{}, fmt.Errorf("invalid group name %q", name)
 		}
-		group, err := resolvePolicy(defaults, overrides.policyYAML, global)
+		group, err := resolvePolicy(defaults, overrides.policyYAML, global, srv.MaxInflightPushes)
 		if err != nil {
 			return Config{}, fmt.Errorf("group %q: %w", name, err)
 		}
@@ -235,6 +251,7 @@ func parse(data []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 	return Config{
 		Server: Server{
 			Listen: srv.Listen, ScrapeToken: scrapeToken, MaxRequestBytes: srv.MaxRequestBytes,
+			MaxInflightPushes:   srv.MaxInflightPushes,
 			MaxConcurrentPushes: srv.MaxConcurrentPushes, MaxConcurrentScrapes: srv.MaxConcurrentScrapes,
 			RequestTimeout: srv.RequestTimeout,
 			AdminEnabled:   srv.AdminTokenEnv != "", AdminToken: adminToken,
@@ -251,7 +268,13 @@ func parse(data []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 	}, nil
 }
 
-func resolvePolicy(base Group, overrides policyYAML, global store.Limits) (Group, error) {
+func resolvePolicy(base Group, overrides policyYAML, global store.Limits, maxInflight int) (Group, error) {
+	if overrides.MaxInflightPushes != nil {
+		base.MaxInflightPushes = *overrides.MaxInflightPushes
+	}
+	if base.MaxInflightPushes <= 0 || base.MaxInflightPushes > maxInflight {
+		return Group{}, errors.New("max_inflight_pushes must be positive and within server.max_inflight_pushes")
+	}
 	if overrides.MaxSeries != nil {
 		base.Limits.MaxSeries = *overrides.MaxSeries
 	}
@@ -332,6 +355,9 @@ func tokenDigest(name string, lookupEnv func(string) (string, bool)) ([sha256.Si
 	token, ok := lookupEnv(name)
 	if !ok || !bearerPattern.MatchString(token) {
 		return [sha256.Size]byte{}, fmt.Errorf("environment variable %s must contain a valid bearer token", name)
+	}
+	if len(token) < MinTokenBytes {
+		return [sha256.Size]byte{}, fmt.Errorf("environment variable %s must contain a token of at least %d characters", name, MinTokenBytes)
 	}
 	return sha256.Sum256([]byte(token)), nil
 }
