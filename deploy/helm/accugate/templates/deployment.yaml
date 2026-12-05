@@ -1,3 +1,6 @@
+{{- if and .Values.tls.enabled (not .Values.tls.secretName) -}}
+{{- fail "tls.secretName is required when tls.enabled is true" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,27 +17,47 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "accugate.selectorLabels" . | nindent 8 }}
+        {{- merge (include "accugate.selectorLabels" . | fromYaml) .Values.podLabels | toYaml | nindent 8 }}
       annotations:
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         {{- /* Only startup settings roll the Pod. Other config changes are
         applied in place by -reload-interval, which keeps in-memory state. */}}
         checksum/restart-config: {{ pick .Values.config.server "request_timeout" "max_inflight_pushes" "max_concurrent_pushes" "max_concurrent_scrapes" | toYaml | sha256sum | quote }}
     spec:
+      serviceAccountName: {{ include "accugate.serviceAccountName" . | quote }}
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 20
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: accugate
           image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - -config
-            - /etc/accugate/accugate.yaml
+            - /etc/accugate/config/accugate.yaml
             - -reload-interval
             - {{ .Values.reloadInterval | quote }}
           envFrom:
@@ -43,14 +66,25 @@ spec:
           ports:
             - name: http
               containerPort: 9091
+          {{- if eq .Values.tls.clientAuth "require" }}
+          readinessProbe:
+            tcpSocket:
+              port: http
+          livenessProbe:
+            tcpSocket:
+              port: http
+          {{- else }}
           readinessProbe:
             httpGet:
               path: /readyz
               port: http
+              scheme: {{ include "accugate.scheme" . }}
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
+              scheme: {{ include "accugate.scheme" . }}
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -60,9 +94,31 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - name: config
-              mountPath: /etc/accugate
+              mountPath: /etc/accugate/config
               readOnly: true
+            {{- if .Values.existingSecretMountPath }}
+            - name: tokens
+              mountPath: {{ .Values.existingSecretMountPath | quote }}
+              readOnly: true
+            {{- end }}
+            {{- if .Values.tls.enabled }}
+            - name: tls
+              mountPath: /etc/accugate/tls
+              readOnly: true
+            {{- end }}
       volumes:
         - name: config
           configMap:
             name: {{ include "accugate.fullname" . }}-config
+        {{- if .Values.existingSecretMountPath }}
+        - name: tokens
+          secret:
+            secretName: {{ .Values.existingSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if .Values.tls.enabled }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.secretName | quote }}
+            defaultMode: 0440
+        {{- end }}

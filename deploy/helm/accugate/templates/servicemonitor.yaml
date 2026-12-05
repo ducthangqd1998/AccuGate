@@ -1,0 +1,37 @@
+{{- if .Values.serviceMonitor.enabled -}}
+{{- $tokenKey := default .Values.config.server.scrape_token_env .Values.serviceMonitor.scrapeTokenKey -}}
+{{- if not $tokenKey -}}
+{{- fail "serviceMonitor.scrapeTokenKey is required when config.server.scrape_token_env is unset" -}}
+{{- end -}}
+{{- $endpoint := dict
+  "port" "http"
+  "scheme" (include "accugate.scheme" . | lower)
+  "interval" .Values.serviceMonitor.interval
+  "scrapeTimeout" .Values.serviceMonitor.scrapeTimeout
+  "honorLabels" .Values.serviceMonitor.honorLabels
+  "authorization" (dict "type" "Bearer" "credentials" (dict "name" .Values.existingSecret "key" $tokenKey))
+-}}
+{{- with .Values.serviceMonitor.tlsConfig }}
+{{- $_ := set $endpoint "tlsConfig" . -}}
+{{- end }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "accugate.fullname" . }}
+  labels:
+    {{- include "accugate.selectorLabels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "accugate.selectorLabels" . | nindent 6 }}
+  endpoints:
+    {{- range $group, $_ := include "accugate.groups" . | fromYaml }}
+    - {{ toYaml (merge (dict "path" (printf "/metrics/%s" $group)
+          "relabelings" (list (dict "targetLabel" "accugate_group" "replacement" $group "action" "replace")))
+          (deepCopy $endpoint)) | nindent 6 | trim }}
+    {{- end }}
+    - {{ toYaml (merge (dict "path" "/metrics") (deepCopy $endpoint)) | nindent 6 | trim }}
+{{- end }}
