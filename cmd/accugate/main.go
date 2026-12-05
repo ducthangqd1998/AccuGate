@@ -77,10 +77,15 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	logger.Info("listening", "address", listener.Addr(), "groups", len(cfg.Groups), "version", version.Version)
+	logger.Info("listening", "address", listener.Addr(), "tls", cfg.Server.TLS != nil, "groups", len(cfg.Groups), "version", version.Version)
 
 	done := make(chan error, 1)
-	go func() { done <- httpServer.Serve(listener) }()
+	if tlsConfig := handler.TLSConfig(); tlsConfig != nil {
+		httpServer.TLSConfig = tlsConfig
+		go func() { done <- httpServer.ServeTLS(listener, "", "") }()
+	} else {
+		go func() { done <- httpServer.Serve(listener) }()
+	}
 
 	watcher := configWatcher{path: *path, seen: cfg.Digest, handler: handler, logger: logger}
 	var poll <-chan time.Time

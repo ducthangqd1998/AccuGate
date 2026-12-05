@@ -9,6 +9,9 @@ Pass `--config /path/to/accugate.yaml` to load a configuration file. The default
 | `server.listen` | `127.0.0.1:9091` | HTTP listen address. The Helm chart sets `:9091` for the container. |
 | `server.scrape_token_env` or `server.scrape_token_file` | Required | Environment variable or file holding the tokens for scrapes and discovery. |
 | `server.admin_token_env` or `server.admin_token_file` | Unset | Environment variable or file holding the tokens that authorize group resets and series deletion. |
+| `server.tls.cert_file`, `server.tls.key_file` | Unset | PEM certificate chain and private key. When set, the listener serves HTTPS with TLS 1.2 or newer and HTTP/2. |
+| `server.tls.client_ca_file` | Unset | PEM bundle of CAs that sign accepted client certificates. |
+| `server.tls.client_auth` | `require` with a client CA, otherwise `none` | `none`, `verify_if_given` or `require`. Client certificates add transport authentication; bearer or basic credentials are still required. |
 | `server.discovery_address` | Unset | Enables HTTP discovery with this scrape target in `host:port` form. |
 | `server.idempotency_ttl` | `0s` | Enables retry keys when positive. |
 | `server.max_idempotency_keys` | `4096` | Maximum number of live retry keys across groups. |
@@ -109,7 +112,7 @@ Because the grouping key labels become target-independent sample labels, configu
 
 Set a positive `server.idempotency_ttl` to enable `Idempotency-Key`. Retry a batch with identical bytes and the same key within its window. A group reset or process restart clears its keys.
 
-Send `SIGHUP` after editing the YAML, or start with `--reload-interval 15s` to reload automatically when the file content changes. Polling compares file contents, so it also detects ConfigMap volume updates. A rejected file is logged once and the previous configuration stays active. Compatible changes preserve live aggregates. Expired series do not count as live data. The service rejects changes that reinterpret live data, remove groups with retained state or reduce quotas below usage. Listener address, `request_timeout`, `server.max_inflight_pushes`, `server.max_concurrent_pushes` and `server.max_concurrent_scrapes` are startup settings. Group `max_inflight_pushes` can be reloaded. Token files are re-read on every reload and polled with the configuration file. To pick up new token values in the process environment, restart with the updated environment.
+Send `SIGHUP` after editing the YAML, or start with `--reload-interval 15s` to reload automatically when the file content changes. Polling compares file contents, so it also detects ConfigMap volume updates. A rejected file is logged once and the previous configuration stays active. Compatible changes preserve live aggregates. Expired series do not count as live data. The service rejects changes that reinterpret live data, remove groups with retained state or reduce quotas below usage. Listener address, `request_timeout`, `server.max_inflight_pushes`, `server.max_concurrent_pushes` and `server.max_concurrent_scrapes` are startup settings. Group `max_inflight_pushes` can be reloaded. Token files and TLS files are re-read on every reload and polled with the configuration file, so a renewed certificate, for example from cert-manager, is served to new connections without a restart. Enabling or disabling TLS requires a restart. To pick up new token values in the process environment, restart with the updated environment.
 
 For HTTP discovery, use the address that Prometheus can reach. Configure authorization for both the discovery request and each scrape. The discovery response sets `__metrics_path__` and `accugate_group`.
 

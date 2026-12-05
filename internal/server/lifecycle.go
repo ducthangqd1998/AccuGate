@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -20,6 +21,7 @@ var errConfigChanged = errors.New("configuration changed, retry with current set
 
 type runtimeConfig struct {
 	config.Config
+	tls       *tls.Config // nil serves plain HTTP
 	rates     map[string]*requestLimiter
 	admission map[string]*groupAdmission
 	hasExpiry bool
@@ -52,6 +54,14 @@ func makeRuntime(cfg config.Config, previous *runtimeConfig) *runtimeConfig {
 		Config: cfg, rates: make(map[string]*requestLimiter),
 		admission: make(map[string]*groupAdmission, len(cfg.Groups)),
 		hasExpiry: cfg.Server.IdempotencyTTL > 0,
+	}
+	if material := cfg.Server.TLS; material != nil {
+		result.tls = &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{material.Certificate},
+			ClientCAs:    material.ClientCAs, ClientAuth: material.ClientAuth,
+			NextProtos: []string{"h2", "http/1.1"},
+		}
 	}
 	for name, group := range cfg.Groups {
 		if previous != nil && previous.admission[name] != nil {
@@ -92,8 +102,9 @@ func (s *Server) Reload(next config.Config) error {
 	if next.Server.Listen != old.Server.Listen || next.Server.RequestTimeout != old.Server.RequestTimeout ||
 		next.Server.MaxInflightPushes != old.Server.MaxInflightPushes ||
 		next.Server.MaxConcurrentPushes != old.Server.MaxConcurrentPushes ||
-		next.Server.MaxConcurrentScrapes != old.Server.MaxConcurrentScrapes {
-		return errors.New("listener, timeout and concurrency changes require a restart")
+		next.Server.MaxConcurrentScrapes != old.Server.MaxConcurrentScrapes ||
+		(next.Server.TLS == nil) != (old.Server.TLS == nil) {
+		return errors.New("listener, TLS enablement, timeout and concurrency changes require a restart")
 	}
 	capacity := 0
 	if next.Server.IdempotencyTTL > 0 {
@@ -117,6 +128,22 @@ func (s *Server) Reload(next config.Config) error {
 		}
 	}
 	return nil
+}
+
+// TLSConfig returns the listener's TLS configuration, or nil when TLS is
+// disabled. Each handshake uses the current configuration, so a reload
+// rotates the certificate and client CAs without a restart.
+func (s *Server) TLSConfig() *tls.Config {
+	if s.cfg.Load().tls == nil {
+		return nil
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		NextProtos: []string{"h2", "http/1.1"},
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			return s.cfg.Load().tls, nil
+		},
+	}
 }
 
 func (s *Server) Expire(now time.Time) {

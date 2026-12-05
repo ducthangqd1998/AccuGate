@@ -2,6 +2,8 @@ package config
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -32,8 +34,8 @@ const (
 	MinTokenBytes = 16
 	// MaxTokens bounds the tokens one credential accepts at once, which is
 	// enough to rotate several producers without a restart.
-	MaxTokens        = 16
-	maxTokenFileSize = 64 << 10
+	MaxTokens         = 16
+	maxSecretFileSize = 1 << 20
 )
 
 var (
@@ -47,8 +49,16 @@ var (
 // Several tokens let a credential rotate without a gap.
 type Tokens [][sha256.Size]byte
 
+// TLS is the listener's certificate and optional client verification.
+type TLS struct {
+	Certificate tls.Certificate
+	ClientCAs   *x509.CertPool // nil unless client certificates are verified
+	ClientAuth  tls.ClientAuthType
+}
+
 type Server struct {
 	Listen               string
+	TLS                  *TLS // nil serves plain HTTP
 	ScrapeTokens         Tokens
 	AdminTokens          Tokens // empty disables admin operations
 	DiscoveryAddress     string
@@ -92,6 +102,7 @@ type serverYAML struct {
 	ScrapeTokenFile      string        `yaml:"scrape_token_file"`
 	AdminTokenEnv        string        `yaml:"admin_token_env"`
 	AdminTokenFile       string        `yaml:"admin_token_file"`
+	TLS                  *tlsYAML      `yaml:"tls"`
 	DiscoveryAddress     string        `yaml:"discovery_address"`
 	IdempotencyTTL       time.Duration `yaml:"idempotency_ttl"`
 	MaxIdempotencyKeys   int           `yaml:"max_idempotency_keys"`
@@ -101,6 +112,13 @@ type serverYAML struct {
 	MaxConcurrentPushes  int           `yaml:"max_concurrent_pushes"`
 	MaxConcurrentScrapes int           `yaml:"max_concurrent_scrapes"`
 	RequestTimeout       time.Duration `yaml:"request_timeout"`
+}
+
+type tlsYAML struct {
+	CertFile     string `yaml:"cert_file"`
+	KeyFile      string `yaml:"key_file"`
+	ClientCAFile string `yaml:"client_ca_file"`
+	ClientAuth   string `yaml:"client_auth"`
 }
 
 type limitsYAML struct {
@@ -154,7 +172,7 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("read configuration: %w", err)
 	}
-	return parse(data, secretSource{lookupEnv: os.LookupEnv, readFile: readTokenFile, dir: filepath.Dir(path)})
+	return parse(data, secretSource{lookupEnv: os.LookupEnv, readFile: readSecretFile, dir: filepath.Dir(path)})
 }
 
 // secretSource resolves credentials. Tests replace the environment and files.
@@ -164,18 +182,18 @@ type secretSource struct {
 	dir       string
 }
 
-func readTokenFile(path string) ([]byte, error) {
+func readSecretFile(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxTokenFileSize+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxSecretFileSize+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxTokenFileSize {
-		return nil, fmt.Errorf("token file exceeds %d bytes", maxTokenFileSize)
+	if len(data) > maxSecretFileSize {
+		return nil, fmt.Errorf("file exceeds %d bytes", maxSecretFileSize)
 	}
 	return data, nil
 }
@@ -236,6 +254,12 @@ func parse(data []byte, secrets secretSource) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	var tlsConfig *TLS
+	if srv.TLS != nil {
+		if tlsConfig, err = creds.loadTLS(*srv.TLS); err != nil {
+			return Config{}, fmt.Errorf("server.tls: %w", err)
+		}
+	}
 	global := store.Limits{MaxSeries: lim.MaxSeries, MaxBytes: lim.MaxStateBytes}
 	base := Group{Limits: store.Limits{
 		MaxSeries: min(defaultMaxSeries, global.MaxSeries),
@@ -283,7 +307,7 @@ func parse(data []byte, secrets secretSource) (Config, error) {
 	}
 	return Config{
 		Server: Server{
-			Listen: srv.Listen, ScrapeTokens: scrapeTokens, MaxRequestBytes: srv.MaxRequestBytes,
+			Listen: srv.Listen, TLS: tlsConfig, ScrapeTokens: scrapeTokens, MaxRequestBytes: srv.MaxRequestBytes,
 			MaxInflightPushes:   srv.MaxInflightPushes,
 			MaxConcurrentPushes: srv.MaxConcurrentPushes, MaxConcurrentScrapes: srv.MaxConcurrentScrapes,
 			RequestTimeout:   srv.RequestTimeout,
@@ -409,16 +433,11 @@ func (c credentials) resolve(role, key, envName, file string, required bool) (To
 		from = "environment variable " + envName
 		value, _ = c.source.lookupEnv(envName)
 	case file != "":
-		if !filepath.IsAbs(file) {
-			file = filepath.Join(c.source.dir, file)
-		}
-		from = "token file " + file
-		data, err := c.source.readFile(file)
+		path, data, err := c.readFile(file)
 		if err != nil {
-			return nil, fmt.Errorf("%s: read %s: %w", role, from, err)
+			return nil, fmt.Errorf("%s: %w", role, err)
 		}
-		writeDigestPart(c.digest, []byte(file))
-		writeDigestPart(c.digest, data)
+		from = "token file " + path
 		value = string(data)
 	case required:
 		return nil, fmt.Errorf("%s: set %s_env or %s_file", role, key, key)
@@ -448,6 +467,77 @@ func (c credentials) resolve(role, key, envName, file string, required bool) (To
 		tokens = append(tokens, sum)
 	}
 	return tokens, nil
+}
+
+// readFile reads a file named by the configuration, relative to its
+// directory, and adds it to the digest.
+func (c credentials) readFile(file string) (string, []byte, error) {
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(c.source.dir, file)
+	}
+	data, err := c.source.readFile(file)
+	if err != nil {
+		return file, nil, fmt.Errorf("read %s: %w", file, err)
+	}
+	writeDigestPart(c.digest, []byte(file))
+	writeDigestPart(c.digest, data)
+	return file, data, nil
+}
+
+var clientAuthModes = map[string]tls.ClientAuthType{
+	"none":            tls.NoClientCert,
+	"verify_if_given": tls.VerifyClientCertIfGiven,
+	"require":         tls.RequireAndVerifyClientCert,
+}
+
+// loadTLS reads the certificate, key and client CAs, so a configuration
+// check or reload fails before a broken certificate is served.
+func (c credentials) loadTLS(raw tlsYAML) (*TLS, error) {
+	if raw.CertFile == "" || raw.KeyFile == "" {
+		return nil, errors.New("cert_file and key_file are required")
+	}
+	_, certPEM, err := c.readFile(raw.CertFile)
+	if err != nil {
+		return nil, err
+	}
+	_, keyPEM, err := c.readFile(raw.KeyFile)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("certificate and key: %w", err)
+	}
+	result := &TLS{Certificate: cert}
+	mode := raw.ClientAuth
+	if mode == "" {
+		mode = "none"
+		if raw.ClientCAFile != "" {
+			mode = "require"
+		}
+	}
+	auth, ok := clientAuthModes[mode]
+	if !ok {
+		return nil, errors.New("client_auth must be one of none, verify_if_given, require")
+	}
+	result.ClientAuth = auth
+	switch {
+	case auth == tls.NoClientCert && raw.ClientCAFile != "":
+		return nil, errors.New("client_ca_file requires client_auth verify_if_given or require")
+	case auth == tls.NoClientCert:
+		return result, nil
+	case raw.ClientCAFile == "":
+		return nil, fmt.Errorf("client_auth %s requires client_ca_file", mode)
+	}
+	file, caPEM, err := c.readFile(raw.ClientCAFile)
+	if err != nil {
+		return nil, err
+	}
+	result.ClientCAs = x509.NewCertPool()
+	if !result.ClientCAs.AppendCertsFromPEM(caPEM) {
+		return nil, fmt.Errorf("%s contains no PEM certificates", file)
+	}
+	return result, nil
 }
 
 // writeDigestPart adds a length-prefixed part, so parts cannot run together.
