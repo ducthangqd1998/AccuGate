@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"slices"
 	"strings"
@@ -86,17 +85,8 @@ type Limits struct {
 	MaxBuckets         int
 }
 
-// ParseBatch returns normalized scalar families and the number of parsed
-// samples, including samples rejected during semantic validation.
-func ParseBatch(r io.Reader, limits Limits, allowDelta bool) ([]Family, int, error) {
-	body, err := io.ReadAll(r)
-	if err != nil {
-		return nil, 0, err
-	}
-	return ParsePush(body, limits, Policies{Default: Policy{CounterDelta: allowDelta}})
-}
-
-// ParsePush retains the scalar fast path. Histograms require a second flat
+// ParsePush returns normalized families and the number of parsed samples,
+// including samples rejected during semantic validation. It retains the scalar fast path. Histograms require a second flat
 // parse because the DTO parser folds repeated count and sum lines together.
 func ParsePush(body []byte, limits Limits, policies Policies) ([]Family, int, error) {
 	parser := expfmt.NewTextParser(model.LegacyValidation)

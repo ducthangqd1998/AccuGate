@@ -2,9 +2,19 @@ package metrics
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 )
+
+// ParseBatch parses scalar input with a single counter policy.
+func ParseBatch(r io.Reader, limits Limits, allowDelta bool) ([]Family, int, error) {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return nil, 0, err
+	}
+	return ParsePush(body, limits, Policies{Default: Policy{CounterDelta: allowDelta}})
+}
 
 var testLimits = Limits{MaxSamples: 8, MaxLabelsPerSeries: 3, MaxLabelValueBytes: 12, MaxNameBytes: 40, MaxHelpBytes: 64}
 
