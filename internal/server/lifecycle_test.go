@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -187,4 +188,36 @@ func TestCanceledPushIsAnsweredExplicitly(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || s.store.ActiveSeries() != 0 {
 		t.Fatalf("canceled push = %d, active %d", w.Code, s.store.ActiveSeries())
 	}
+}
+
+func TestLastPushTimestamp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		cfg.Server.IdempotencyTTL = time.Minute
+		cfg.Server.MaxIdempotencyKeys = 4
+		s := New(cfg, slog.New(slog.DiscardHandler))
+		selfMetrics := func() string {
+			return serve(s, request(http.MethodGet, "/metrics", "read-token", "")).Body.String()
+		}
+		if body := selfMetrics(); strings.Contains(body, "accugate_group_last_push_timestamp_seconds") {
+			t.Fatal("timestamp reported before any push")
+		}
+		pushed := time.Now()
+		push := func() int {
+			r := request(http.MethodPost, pushA, "token-a", gauge)
+			r.Header.Set("Idempotency-Key", "run-1")
+			return serve(s, r).Code
+		}
+		if code := push(); code != http.StatusNoContent {
+			t.Fatalf("push = %d", code)
+		}
+		want := fmt.Sprintf(`accugate_group_last_push_timestamp_seconds{group="a"} %g`, float64(pushed.UnixNano())/1e9)
+		time.Sleep(time.Minute / 2)
+		if code := push(); code != http.StatusNoContent {
+			t.Fatalf("replay = %d", code)
+		}
+		if body := selfMetrics(); !strings.Contains(body, want) || strings.Contains(body, `last_push_timestamp_seconds{group="b"}`) {
+			t.Fatalf("missing %q or replay updated the time:\n%s", want, body)
+		}
+	})
 }

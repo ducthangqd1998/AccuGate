@@ -82,6 +82,7 @@ type group struct {
 	names      map[string]string
 	received   map[string]received
 	nextExpiry time.Time // no record or key expires before this; zero when none can
+	lastPush   time.Time // last committed push; kept across resets
 }
 
 // Store locks are taken in the order mu, group.mu, quota.
@@ -212,6 +213,7 @@ func (s *Store) Push(ctx context.Context, groupName string, batch []metrics.Fami
 		g.names[wire] = name
 	}
 	g.used.add(added)
+	g.lastPush = now
 	if req.Key != "" {
 		if g.received == nil {
 			g.received = make(map[string]received)
@@ -423,6 +425,7 @@ type GroupUsage struct {
 	MaxSeries int
 	Bytes     int64
 	MaxBytes  int64
+	LastPush  time.Time // zero until the first committed push
 }
 
 // Usage returns per-group usage sorted by group name.
@@ -434,7 +437,7 @@ func (s *Store) Usage() []GroupUsage {
 		g.mu.RLock()
 		out = append(out, GroupUsage{
 			Group: name, Series: g.used.series, MaxSeries: g.limits.MaxSeries,
-			Bytes: g.used.bytes, MaxBytes: g.limits.MaxBytes,
+			Bytes: g.used.bytes, MaxBytes: g.limits.MaxBytes, LastPush: g.lastPush,
 		})
 		g.mu.RUnlock()
 	}
