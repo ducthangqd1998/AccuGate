@@ -187,7 +187,8 @@ func flatFamilies(body []byte) (map[string]*dto.MetricFamily, error) {
 		}
 		flat.Write(line)
 	}
-	parser := expfmt.NewTextParser(model.LegacyValidation)
+	// The typed parse already validated names under the configured scheme.
+	parser := expfmt.NewTextParser(model.UTF8Validation)
 	raw, err := parser.TextToMetricFamilies(&flat)
 	if err != nil {
 		return nil, fmt.Errorf("read metric components: %w", err)
@@ -250,13 +251,22 @@ func (entry *histogramSeries) validate() error {
 	return nil
 }
 
-// LabelNameValid reports whether name is a legacy label name that is not
-// reserved for Prometheus internals.
-func LabelNameValid(name string) bool {
-	return model.LegacyValidation.IsValidLabelName(name) && !strings.HasPrefix(name, "__")
+// scheme returns the name validation scheme the limits select.
+func (l Limits) scheme() model.ValidationScheme {
+	if l.UTF8Names {
+		return model.UTF8Validation
+	}
+	return model.LegacyValidation
 }
 
-// MetricNameValid reports whether name is a legacy metric name.
-func MetricNameValid(name string) bool {
-	return model.LegacyValidation.IsValidMetricName(name)
+// LabelNameValid reports whether name is a valid label name under the
+// configured scheme and is not reserved for Prometheus internals.
+func (l Limits) LabelNameValid(name string) bool {
+	return l.scheme().IsValidLabelName(name) && !strings.HasPrefix(name, "__")
+}
+
+// MetricNameValid reports whether name is a valid metric name under the
+// configured scheme.
+func (l Limits) MetricNameValid(name string) bool {
+	return l.scheme().IsValidMetricName(name)
 }

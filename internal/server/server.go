@@ -252,12 +252,9 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	format, contentType := metrics.Text, metrics.ContentType
-	if metrics.NegotiateScrape(r.Header) == metrics.Protobuf {
-		format, contentType = metrics.Protobuf, metrics.ProtobufContentType
-	}
-	w.Header().Set("Content-Type", contentType)
-	if err := metrics.Write(w, snapshot, format); err != nil {
+	encoding := metrics.NegotiateScrape(r.Header)
+	w.Header().Set("Content-Type", encoding.ContentType)
+	if err := metrics.Encode(w, snapshot, encoding); err != nil {
 		s.logger.Debug("group scrape could not be written", "group", name)
 	}
 }

@@ -131,6 +131,8 @@ func TestInvalidConfig(t *testing.T) {
 		{"negative timeout", "request_timeout: 3s", "request_timeout: -3s", "positive request limits"},
 		{"listen without port", "request_timeout: 3s", "listen: localhost", "server.listen"},
 		{"listen port out of range", "request_timeout: 3s", "listen: 'localhost:65536'", "server.listen"},
+		{"unknown name validation", "max_series: 50", "max_series: 50\n  name_validation: ascii", "name_validation"},
+		{"UTF-8 rule under legacy names", "counter_mode: reject", "counter_mode: reject\n    rules:\n      http.requests: {gauge_mode: sum}", "invalid exact metric rule"},
 		{"multiple documents", "counter_mode: reject", "counter_mode: reject\n---\nserver: {}", "document"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -252,5 +254,18 @@ func TestTLSConfig(t *testing.T) {
 		if _, err := load(tt.yaml); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: error = %v, want %q", name, err, tt.want)
 		}
+	}
+}
+
+func TestUTF8NameValidation(t *testing.T) {
+	t.Parallel()
+	text := strings.Replace(validConfig, "max_series: 50", "max_series: 50\n  name_validation: utf8", 1)
+	text = strings.Replace(text, "counter_mode: reject", "counter_mode: reject\n    drop_labels: [k8s.pod.name]\n    rules:\n      http.requests: {gauge_mode: sum}", 1)
+	cfg, err := parse([]byte(text), envOnly(testEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ParserLimits.UTF8Names || cfg.Groups["ci"].Policies.For("http.requests").Gauge != metrics.Sum {
+		t.Fatalf("UTF-8 configuration = %+v", cfg.ParserLimits)
 	}
 }

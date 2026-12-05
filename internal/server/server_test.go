@@ -70,7 +70,7 @@ func TestPushScrapeAndRestart(t *testing.T) {
 		}
 	}
 	w := serve(s, request(http.MethodGet, "/metrics/a", "read-token", ""))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "jobs_total 30\n") || w.Header().Get("Content-Type") != metrics.ContentType {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "jobs_total 30\n") || w.Header().Get("Content-Type") != metrics.ContentType+"; escaping=underscores" {
 		t.Fatalf("scrape = %d %q, headers %v", w.Code, w.Body.String(), w.Header())
 	}
 	w = serve(s, request(http.MethodGet, "/metrics", "read-token", ""))

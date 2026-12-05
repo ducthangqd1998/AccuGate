@@ -41,6 +41,7 @@ func TestPrometheusScrape(t *testing.T) {
 	cfg.Server.MaxRequestBytes = 4096
 	cfg.GlobalLimits = store.Limits{MaxSeries: 20, MaxBytes: 8192}
 	cfg.ParserLimits.MaxBuckets = 3
+	cfg.ParserLimits.UTF8Names = true
 	groupA := cfg.Groups["a"]
 	groupA.Limits = cfg.GlobalLimits
 	groupA.Policies.Rules = map[string]metrics.Policy{"h": {Histogram: metrics.Delta}, "nh": {Histogram: metrics.Delta}}
@@ -74,6 +75,10 @@ func TestPrometheusScrape(t *testing.T) {
 		if w := serve(s, r); w.Code != http.StatusNoContent {
 			t.Fatalf("native histogram push = %d %q", w.Code, w.Body.String())
 		}
+	}
+	dotted := request(http.MethodPost, pushA, "token-a", "# TYPE \"app.queue.depth\" gauge\n{\"app.queue.depth\"} 9\n")
+	if w := serve(s, dotted); w.Code != http.StatusNoContent {
+		t.Fatalf("UTF-8 name push = %d %q", w.Code, w.Body.String())
 	}
 	pg := request(http.MethodPut, "/pushgateway/a/metrics/job/nightly", "token-a", "# TYPE pg_depth gauge\npg_depth 7\n")
 	pg.Header.Set("Content-Type", metrics.ContentType)
@@ -174,10 +179,12 @@ scrape_configs:
 		// is only available through histogram_count.
 		native, nativeErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`histogram_count(nh{job="native"})`))
 		grouped, groupedErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`pg_depth{job="nightly"}`))
-		if staticErr == nil && sdErr == nil && histErr == nil && nativeErr == nil && groupedErr == nil &&
+		// Prometheus 3 asks for UTF-8 names, so the dotted name arrives intact.
+		dottedValues, dottedErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`{"app.queue.depth", job="a"}`))
+		if staticErr == nil && sdErr == nil && histErr == nil && nativeErr == nil && groupedErr == nil && dottedErr == nil &&
 			len(static) == 2 && static["a"] == "5" && static["b"] == "10" &&
 			len(discovered) == 2 && discovered["a"] == "5" && discovered["b"] == "10" &&
-			len(hist) == 1 && hist["a"] == "4" && native["a"] == "6" && grouped["a"] == "7" {
+			len(hist) == 1 && hist["a"] == "4" && native["a"] == "6" && grouped["a"] == "7" && dottedValues["a"] == "9" {
 			return
 		}
 		time.Sleep(200 * time.Millisecond)

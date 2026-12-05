@@ -247,6 +247,12 @@
             },
             "max_histogram_buckets": {
               "$ref": "#/definitions/positiveInteger"
+            },
+            "name_validation": {
+              "enum": [
+                "legacy",
+                "utf8"
+              ]
             }
           }
         },
@@ -386,7 +392,9 @@
     "existingSecretMountPath": {
       "type": "string",
       "pattern": "^(/[^/].*)?$",
-      "not": {"pattern": "^/etc/accugate/(config|tls)/?$"}
+      "not": {
+        "pattern": "^/etc/accugate/(config|tls)/?$"
+      }
     },
     "tls": {
       "type": "object",
