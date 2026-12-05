@@ -81,8 +81,11 @@ func (s *Store) sweep(g *group, now time.Time) {
 		if f.ttl == 0 {
 			continue
 		}
-		for _, series := range f.series {
-			g.scheduleExpiry(series.expires)
+		for _, rec := range f.series {
+			g.scheduleExpiry(rec.expires)
+			for _, state := range rec.sources {
+				g.scheduleExpiry(state.expires)
+			}
 		}
 	}
 	for _, req := range g.received {
@@ -98,10 +101,22 @@ func (s *Store) expireFamily(g *group, name string, f *family, now time.Time) {
 		return
 	}
 	var removed usage
-	for key, series := range f.series {
-		if series.expired(now) {
-			removed.add(seriesUsage(series.Series))
+	var expired int
+	for key, rec := range f.series {
+		if rec.expired(now) {
+			usage := recordUsage(rec)
+			removed.add(usage)
+			expired += usage.series
 			delete(f.series, key)
+			continue
+		}
+		// Forget cumulative sources that stopped pushing; their past
+		// increases stay in the exported total.
+		for sourceKey, state := range rec.sources {
+			if state.expired(now) {
+				removed.add(sourceUsage(sourceKey, state))
+				delete(rec.sources, sourceKey)
+			}
 		}
 	}
 	if len(f.series) == 0 {
@@ -113,7 +128,7 @@ func (s *Store) expireFamily(g *group, name string, f *family, now time.Time) {
 	}
 	if removed != (usage{}) {
 		g.used.sub(removed)
-		s.release(removed, 0, removed.series)
+		s.release(removed, 0, expired)
 	}
 }
 

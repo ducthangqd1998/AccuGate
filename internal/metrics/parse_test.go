@@ -17,7 +17,11 @@ func ParseBatch(r io.Reader, limits Limits, allowDelta bool) ([]Family, int, err
 	if err != nil {
 		return nil, 0, err
 	}
-	return ParsePush(body, limits, Policies{Default: Policy{CounterDelta: allowDelta}})
+	policy := Policy{}
+	if allowDelta {
+		policy.Counter = Delta
+	}
+	return ParsePush(body, limits, Policies{Default: policy})
 }
 
 var testLimits = Limits{MaxSamples: 8, MaxLabelsPerSeries: 3, MaxLabelValueBytes: 12, MaxNameBytes: 40, MaxHelpBytes: 64}
@@ -126,7 +130,7 @@ func TestParseProtobuf(t *testing.T) {
 		Name: proto.String("queue_depth"), Type: dto.MetricType_GAUGE.Enum(),
 		Metric: []*dto.Metric{{Gauge: &dto.Gauge{Value: proto.Float64(7)}}},
 	}
-	policies := Policies{Default: Policy{HistogramDelta: true}}
+	policies := Policies{Default: Policy{Histogram: Delta}}
 	batch, count, err := Parse(encodeProtobuf(t, histogram, gauge), Protobuf, limits, policies)
 	if err != nil || count != 5 || len(batch) != 2 {
 		t.Fatalf("parse = %d families, count %d, error %v", len(batch), count, err)

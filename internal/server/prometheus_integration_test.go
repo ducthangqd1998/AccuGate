@@ -38,7 +38,7 @@ func TestPrometheusScrape(t *testing.T) {
 	cfg.ParserLimits.MaxBuckets = 3
 	groupA := cfg.Groups["a"]
 	groupA.Limits = cfg.GlobalLimits
-	groupA.Policies.Rules = map[string]metrics.Policy{"h": {HistogramDelta: true}}
+	groupA.Policies.Rules = map[string]metrics.Policy{"h": {Histogram: metrics.Delta}}
 	cfg.Groups["a"] = groupA
 	s := New(cfg, slog.New(slog.DiscardHandler))
 	fixture.Config.Handler = s

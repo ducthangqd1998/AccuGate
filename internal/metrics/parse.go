@@ -8,7 +8,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	dto "github.com/prometheus/client_model/go"
@@ -17,64 +16,6 @@ import (
 )
 
 const ContentType = "text/plain; version=0.0.4; charset=utf-8"
-
-type Kind uint8
-
-const (
-	Counter Kind = iota + 1
-	Gauge
-	Histogram
-)
-
-type GaugeMode string
-
-const (
-	Latest GaugeMode = "latest"
-	Sum    GaugeMode = "sum"
-	Min    GaugeMode = "min"
-	Max    GaugeMode = "max"
-)
-
-type Policy struct {
-	CounterDelta   bool
-	HistogramDelta bool
-	Gauge          GaugeMode
-	TTL            time.Duration
-	DropLabels     []string
-}
-
-type Policies struct {
-	Default Policy
-	Rules   map[string]Policy
-}
-
-func (p Policies) For(name string) Policy {
-	if rule, ok := p.Rules[name]; ok {
-		return rule
-	}
-	return p.Default
-}
-
-type Label struct {
-	Name  string
-	Value string
-}
-
-type Series struct {
-	Key    string
-	Labels []Label
-	Value  float64
-	Hist   *Distribution
-}
-
-type Family struct {
-	Name   string
-	Help   string
-	Kind   Kind
-	Gauge  GaugeMode
-	TTL    time.Duration
-	Series []Series
-}
 
 type Limits struct {
 	MaxSamples         int
@@ -161,36 +102,66 @@ func normalizeFamily(raw *dto.MetricFamily, limits Limits, policy Policy) (Famil
 	var kind Kind
 	switch raw.GetType() {
 	case dto.MetricType_COUNTER:
-		if !policy.CounterDelta {
-			return Family{}, errors.New("counter input requires delta mode for this group")
-		}
 		kind = Counter
 	case dto.MetricType_GAUGE:
 		kind = Gauge
 	default:
 		return Family{}, errors.New("an explicit counter, gauge or classic histogram TYPE is required")
 	}
+	mode, err := acceptMode(kind, policy)
+	if err != nil {
+		return Family{}, err
+	}
 
 	family := Family{
-		Name: name, Help: help, Kind: kind, TTL: policy.TTL,
+		Name: name, Help: help, Kind: kind, Mode: mode, TTL: policy.TTL,
 		Series: make([]Series, 0, len(raw.Metric)),
 	}
-	if kind == Gauge {
-		family.Gauge = policy.Gauge
-	}
-	seen := make(map[string]struct{}, len(raw.Metric))
+	seen := newSeriesSet(mode, len(raw.Metric))
 	for _, sample := range raw.Metric {
 		series, err := normalizeSeries(sample, kind, limits, policy.DropLabels)
 		if err != nil {
 			return Family{}, err
 		}
-		if _, exists := seen[series.Key]; exists {
-			return Family{}, errors.New("duplicate series in batch")
+		if err := seen.add(series); err != nil {
+			return Family{}, err
 		}
-		seen[series.Key] = struct{}{}
 		family.Series = append(family.Series, series)
 	}
 	return family, nil
+}
+
+// acceptMode returns the policy's mode for kind, or an error if the group
+// rejects that metric type.
+func acceptMode(kind Kind, policy Policy) (Mode, error) {
+	mode := policy.ModeFor(kind)
+	if mode == Reject {
+		return "", fmt.Errorf("%s input is rejected; set %s_mode for this group or metric", kind, kind)
+	}
+	return mode, nil
+}
+
+// seriesSet rejects series that would collide within one batch. Cumulative
+// mode tracks sources, so several sources may feed one exported series.
+type seriesSet struct {
+	byKey map[string]struct{}
+	mode  Mode
+}
+
+func newSeriesSet(mode Mode, size int) seriesSet {
+	return seriesSet{byKey: make(map[string]struct{}, size), mode: mode}
+}
+
+func (s seriesSet) add(series Series) error {
+	key := series.Key
+	if s.mode == Cumulative {
+		key = series.SourceKey()
+	}
+	if _, exists := s.byKey[key]; exists {
+		return errors.New("duplicate series in batch")
+	}
+	s.byKey[key] = struct{}{}
+	return nil
 }
 
 func validateMetadata(name, help string, limits Limits) error {
@@ -214,7 +185,7 @@ func normalizeSeries(sample *dto.Metric, kind Kind, limits Limits, dropLabels []
 	if kind == Counter {
 		value = sample.GetCounter().GetValue()
 		if value < 0 {
-			return Series{}, errors.New("counter delta must be non-negative")
+			return Series{}, errors.New("counter value must be non-negative")
 		}
 	} else {
 		value = sample.GetGauge().GetValue()
@@ -236,6 +207,7 @@ func normalizeLabels(rawLabels []*dto.LabelPair, limits Limits, dropLabels []str
 		return Series{}, errors.New("sample exceeds the label limit")
 	}
 	labels := make([]Label, 0, len(rawLabels))
+	dropped := false
 	for _, raw := range rawLabels {
 		name, value := raw.GetName(), raw.GetValue()
 		if len(name) > limits.MaxNameBytes || !LabelNameValid(name) {
@@ -244,12 +216,32 @@ func normalizeLabels(rawLabels []*dto.LabelPair, limits Limits, dropLabels []str
 		if len(value) > limits.MaxLabelValueBytes || !utf8.ValidString(value) {
 			return Series{}, errors.New("invalid or oversized label value")
 		}
-		if value != "" && !slices.Contains(dropLabels, name) {
-			labels = append(labels, Label{Name: name, Value: value})
+		if value == "" {
+			continue
 		}
+		if slices.Contains(dropLabels, name) {
+			dropped = true
+			continue
+		}
+		labels = append(labels, Label{Name: name, Value: value})
 	}
 	slices.SortFunc(labels, func(a, b Label) int { return strings.Compare(a.Name, b.Name) })
+	series := Series{Key: labelKey(labels), Labels: labels}
+	if dropped {
+		source := make([]Label, 0, len(rawLabels))
+		for _, raw := range rawLabels {
+			if raw.GetValue() != "" {
+				source = append(source, Label{Name: raw.GetName(), Value: raw.GetValue()})
+			}
+		}
+		slices.SortFunc(source, func(a, b Label) int { return strings.Compare(a.Name, b.Name) })
+		series.Source = labelKey(source)
+	}
+	return series, nil
+}
 
+// labelKey encodes sorted labels unambiguously.
+func labelKey(labels []Label) string {
 	var key []byte
 	for _, label := range labels {
 		key = binary.AppendUvarint(key, uint64(len(label.Name)))
@@ -257,5 +249,5 @@ func normalizeLabels(rawLabels []*dto.LabelPair, limits Limits, dropLabels []str
 		key = binary.AppendUvarint(key, uint64(len(label.Value)))
 		key = append(key, label.Value...)
 	}
-	return Series{Key: string(key), Labels: labels}, nil
+	return string(key)
 }

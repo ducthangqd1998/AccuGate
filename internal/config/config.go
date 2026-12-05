@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ducthangqd1998/AccuGate/internal/metrics"
@@ -291,35 +292,24 @@ func resolvePolicy(base Group, overrides policyYAML, global store.Limits, maxInf
 }
 
 func resolveAggregation(base metrics.Policy, overrides aggregationYAML) (metrics.Policy, error) {
-	if overrides.CounterMode != nil {
-		switch *overrides.CounterMode {
-		case "delta":
-			base.CounterDelta = true
-		case "reject":
-			base.CounterDelta = false
-		default:
-			return metrics.Policy{}, errors.New("counter_mode must be delta or reject")
+	for _, field := range []struct {
+		value   *string
+		target  *metrics.Mode
+		key     string
+		allowed []metrics.Mode
+	}{
+		{overrides.CounterMode, &base.Counter, "counter_mode", accumulatingModes},
+		{overrides.HistogramMode, &base.Histogram, "histogram_mode", accumulatingModes},
+		{overrides.GaugeMode, &base.Gauge, "gauge_mode", gaugeModes},
+	} {
+		if field.value == nil {
+			continue
 		}
-	}
-	if overrides.HistogramMode != nil {
-		switch *overrides.HistogramMode {
-		case "delta":
-			base.HistogramDelta = true
-		case "reject":
-			base.HistogramDelta = false
-		default:
-			return metrics.Policy{}, errors.New("histogram_mode must be delta or reject")
+		mode := metrics.Mode(*field.value)
+		if !slices.Contains(field.allowed, mode) {
+			return metrics.Policy{}, fmt.Errorf("%s must be one of %s", field.key, joinModes(field.allowed))
 		}
-	}
-	if overrides.GaugeMode != nil {
-		switch mode := metrics.GaugeMode(*overrides.GaugeMode); mode {
-		case metrics.Latest:
-			base.Gauge = ""
-		case metrics.Min, metrics.Max, metrics.Sum:
-			base.Gauge = mode
-		default:
-			return metrics.Policy{}, errors.New("gauge_mode must be latest, sum, min or max")
-		}
+		*field.target = mode
 	}
 	if overrides.TTL != nil {
 		if *overrides.TTL < 0 {
@@ -337,6 +327,19 @@ func resolveAggregation(base metrics.Policy, overrides aggregationYAML) (metrics
 		}
 	}
 	return base, nil
+}
+
+var (
+	accumulatingModes = []metrics.Mode{metrics.Reject, metrics.Delta, metrics.Latest, metrics.Cumulative}
+	gaugeModes        = []metrics.Mode{metrics.Latest, metrics.Sum, metrics.Min, metrics.Max}
+)
+
+func joinModes(modes []metrics.Mode) string {
+	names := make([]string, len(modes))
+	for i, mode := range modes {
+		names[i] = string(mode)
+	}
+	return strings.Join(names, ", ")
 }
 
 func validTarget(address string) bool {

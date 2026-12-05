@@ -17,7 +17,7 @@ func TestHistogramsMergeAndReserveNames(t *testing.T) {
 	t.Parallel()
 	limits := parseLimits
 	limits.MaxBuckets = 4
-	policy := metrics.Policies{Default: metrics.Policy{HistogramDelta: true}}
+	policy := metrics.Policies{Default: metrics.Policy{Histogram: metrics.Delta}}
 	metric := func(boundary string, n int) []metrics.Family {
 		t.Helper()
 		text := fmt.Sprintf("# TYPE h histogram\nh_bucket{le=%q} %d\nh_bucket{le=\"+Inf\"} %d\nh_sum -2\nh_count %d\n",
@@ -120,7 +120,7 @@ func TestExpiredFamilyDoesNotPinSchemaBeforeSweep(t *testing.T) {
 		hist := func(le string) string {
 			return "# TYPE h histogram\nh_bucket{le=\"" + le + "\"} 1\nh_bucket{le=\"+Inf\"} 1\nh_sum 1\nh_count 1\n"
 		}
-		expiring := metrics.Policy{HistogramDelta: true, TTL: time.Second}
+		expiring := metrics.Policy{Histogram: metrics.Delta, TTL: time.Second}
 		if err := st.Apply(t.Context(), "a", parseWith(hist("1"), expiring)); err != nil {
 			t.Fatal(err)
 		}

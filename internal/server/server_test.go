@@ -37,7 +37,7 @@ func testConfig() config.Config {
 		ParserLimits: metrics.Limits{MaxSamples: 8, MaxLabelsPerSeries: 4, MaxLabelValueBytes: 64, MaxNameBytes: 64, MaxHelpBytes: 64},
 		Groups: map[string]config.Group{
 			"a": {PushToken: sha256.Sum256([]byte("token-a")), Limits: groupLimit, MaxInflightPushes: 1,
-				Policies: metrics.Policies{Default: metrics.Policy{CounterDelta: true}}},
+				Policies: metrics.Policies{Default: metrics.Policy{Counter: metrics.Delta}}},
 			"b": {PushToken: sha256.Sum256([]byte("token-b")), Limits: groupLimit, MaxInflightPushes: 2},
 		},
 	}
