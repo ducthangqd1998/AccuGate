@@ -2,13 +2,13 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "required": ["image", "existingSecret", "config", "resources"],
+  "required": ["image", "existingSecret", "reloadInterval", "config", "resources"],
   "definitions": {
     "positiveInteger": {"type": "integer", "minimum": 1},
     "environmentVariable": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
     "deltaMode": {"enum": ["delta", "reject"]},
     "gaugeMode": {"enum": ["latest", "sum", "min", "max"]},
-    "duration": {"type": "string", "minLength": 1},
+    "duration": {"type": "string", "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$"},
     "dropLabels": {
       "type": "array",
       "uniqueItems": true,
@@ -38,6 +38,7 @@
       }
     },
     "existingSecret": {"type": "string", "minLength": 1},
+    "reloadInterval": {"$ref": "#/definitions/duration"},
     "config": {
       "type": "object",
       "additionalProperties": false,
@@ -55,9 +56,10 @@
             "max_idempotency_keys": {"$ref": "#/definitions/positiveInteger"},
             "max_request_bytes": {"$ref": "#/definitions/positiveInteger"},
             "max_samples_per_push": {"$ref": "#/definitions/positiveInteger"},
+            "max_inflight_pushes": {"$ref": "#/definitions/positiveInteger"},
             "max_concurrent_pushes": {"$ref": "#/definitions/positiveInteger"},
             "max_concurrent_scrapes": {"$ref": "#/definitions/positiveInteger"},
-            "request_timeout": {"type": "string", "minLength": 1}
+            "request_timeout": {"$ref": "#/definitions/duration"}
           }
         },
         "limits": {
@@ -80,6 +82,7 @@
           "properties": {
             "max_series": {"$ref": "#/definitions/positiveInteger"},
             "max_state_bytes": {"$ref": "#/definitions/positiveInteger"},
+            "max_inflight_pushes": {"$ref": "#/definitions/positiveInteger"},
             "counter_mode": {"$ref": "#/definitions/deltaMode"},
             "histogram_mode": {"$ref": "#/definitions/deltaMode"},
             "gauge_mode": {"$ref": "#/definitions/gaugeMode"},
@@ -98,6 +101,7 @@
               "token_env": {"$ref": "#/definitions/environmentVariable"},
               "max_series": {"$ref": "#/definitions/positiveInteger"},
               "max_state_bytes": {"$ref": "#/definitions/positiveInteger"},
+              "max_inflight_pushes": {"$ref": "#/definitions/positiveInteger"},
               "counter_mode": {"$ref": "#/definitions/deltaMode"},
               "histogram_mode": {"$ref": "#/definitions/deltaMode"},
               "gauge_mode": {"$ref": "#/definitions/gaugeMode"},

@@ -5,6 +5,11 @@ image:
 
 existingSecret: accugate-tokens
 
+# How often the gateway checks the mounted configuration for changes. Changes
+# to the ConfigMap reach the Pod after the kubelet sync period (about a minute)
+# and are applied without a restart. "0s" disables in-place reloads.
+reloadInterval: 15s
+
 config:
   server:
     scrape_token_env: SCRAPE_TOKEN

@@ -16,7 +16,9 @@ spec:
       labels:
         {{- include "accugate.selectorLabels" . | nindent 8 }}
       annotations:
-        checksum/config: {{ include "accugate.config" . | sha256sum | quote }}
+        {{- /* Only startup settings roll the Pod. Other config changes are
+        applied in place by -reload-interval, which keeps in-memory state. */}}
+        checksum/restart-config: {{ pick .Values.config.server "request_timeout" "max_inflight_pushes" "max_concurrent_pushes" "max_concurrent_scrapes" | toYaml | sha256sum | quote }}
     spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 20
@@ -30,6 +32,11 @@ spec:
         - name: accugate
           image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - -config
+            - /etc/accugate/accugate.yaml
+            - -reload-interval
+            - {{ .Values.reloadInterval | quote }}
           envFrom:
             - secretRef:
                 name: {{ .Values.existingSecret | quote }}
