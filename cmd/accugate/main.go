@@ -86,7 +86,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	logger.Info("listening", "address", listener.Addr(), "tls", cfg.Server.TLS != nil, "groups", len(cfg.Groups), "version", version.Version)
+	logger.Info("listening", "address", listener.Addr().String(), "tls", cfg.Server.TLS != nil, "groups", len(cfg.Groups), "version", version.Version)
 
 	done := make(chan error, 1)
 	if tlsConfig := handler.TLSConfig(); tlsConfig != nil {
