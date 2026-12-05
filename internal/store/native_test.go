@@ -8,16 +8,15 @@ import (
 	"github.com/ducthangqd1998/AccuGate/internal/metrics"
 	dto "github.com/prometheus/client_model/go"
 	"google.golang.org/protobuf/encoding/protodelim"
-	"google.golang.org/protobuf/proto"
 )
 
 func nativePush(t *testing.T, policy metrics.Policy, schema int32, count uint64, offset int32, deltas ...int64) []metrics.Family {
 	t.Helper()
 	family := &dto.MetricFamily{
-		Name: proto.String("rpc_seconds"), Type: dto.MetricType_HISTOGRAM.Enum(),
+		Name: new("rpc_seconds"), Type: dto.MetricType_HISTOGRAM.Enum(),
 		Metric: []*dto.Metric{{Histogram: &dto.Histogram{
-			SampleCount: proto.Uint64(count), SampleSum: proto.Float64(float64(count)), Schema: proto.Int32(schema),
-			PositiveSpan:  []*dto.BucketSpan{{Offset: proto.Int32(offset), Length: proto.Uint32(uint32(len(deltas)))}},
+			SampleCount: new(count), SampleSum: new(float64(count)), Schema: new(schema),
+			PositiveSpan:  []*dto.BucketSpan{{Offset: new(offset), Length: new(uint32(len(deltas)))}},
 			PositiveDelta: deltas,
 		}}},
 	}

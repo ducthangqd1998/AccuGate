@@ -111,8 +111,10 @@ func encodeSpans(buckets []NativeBucket) ([]*dto.BucketSpan, []int64) {
 		default:
 			spans = append(spans, &dto.BucketSpan{Offset: new(bucket.Index - buckets[i-1].Index - 1), Length: new(uint32(1))})
 		}
-		deltas = append(deltas, int64(bucket.Count)-previous)
-		previous = int64(bucket.Count)
+		// Bucket counts are at most MaxHistogramCount (2^53-1), so they fit.
+		count := int64(bucket.Count) //nolint:gosec // bounded by MaxHistogramCount, see above
+		deltas = append(deltas, count-previous)
+		previous = count
 	}
 	return spans, deltas
 }

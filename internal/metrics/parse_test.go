@@ -119,15 +119,15 @@ func TestParseProtobuf(t *testing.T) {
 	limits.MaxBuckets = 4
 	label := func(name, value string) *dto.LabelPair { return &dto.LabelPair{Name: &name, Value: &value} }
 	histogram := &dto.MetricFamily{
-		Name: proto.String("latency_seconds"), Help: proto.String("Latency."), Type: dto.MetricType_HISTOGRAM.Enum(),
+		Name: new("latency_seconds"), Help: new("Latency."), Type: dto.MetricType_HISTOGRAM.Enum(),
 		Metric: []*dto.Metric{{
 			Label: []*dto.LabelPair{label("route", "a")},
-			Histogram: &dto.Histogram{SampleCount: proto.Uint64(3), SampleSum: proto.Float64(1.5),
-				Bucket: []*dto.Bucket{{UpperBound: proto.Float64(0.5), CumulativeCount: proto.Uint64(2)}}},
+			Histogram: &dto.Histogram{SampleCount: proto.Uint64(3), SampleSum: new(1.5),
+				Bucket: []*dto.Bucket{{UpperBound: new(0.5), CumulativeCount: proto.Uint64(2)}}},
 		}},
 	}
 	gauge := &dto.MetricFamily{
-		Name: proto.String("queue_depth"), Type: dto.MetricType_GAUGE.Enum(),
+		Name: new("queue_depth"), Type: dto.MetricType_GAUGE.Enum(),
 		Metric: []*dto.Metric{{Gauge: &dto.Gauge{Value: proto.Float64(7)}}},
 	}
 	policies := Policies{Default: Policy{Histogram: Delta}}
@@ -155,16 +155,16 @@ func TestParseProtobuf(t *testing.T) {
 		{"duplicate family", encodeProtobuf(t, gauge, gauge), "duplicate metric family"},
 		{"garbage", []byte{0x05, 0xff, 0xff}, "invalid Prometheus protobuf"},
 		{"float histogram", encodeProtobuf(t, &dto.MetricFamily{
-			Name: proto.String("h"), Type: dto.MetricType_HISTOGRAM.Enum(),
+			Name: new("h"), Type: dto.MetricType_HISTOGRAM.Enum(),
 			Metric: []*dto.Metric{{Histogram: &dto.Histogram{SampleCountFloat: proto.Float64(1), SampleSum: proto.Float64(1)}}},
 		}), "float histograms"},
 		{"non-cumulative buckets", encodeProtobuf(t, &dto.MetricFamily{
-			Name: proto.String("h"), Type: dto.MetricType_HISTOGRAM.Enum(),
+			Name: new("h"), Type: dto.MetricType_HISTOGRAM.Enum(),
 			Metric: []*dto.Metric{{Histogram: &dto.Histogram{SampleCount: proto.Uint64(1), SampleSum: proto.Float64(1),
 				Bucket: []*dto.Bucket{{UpperBound: proto.Float64(1), CumulativeCount: proto.Uint64(2)}}}}},
 		}), "cumulative"},
 		{"invalid name", encodeProtobuf(t, &dto.MetricFamily{
-			Name: proto.String("bad-name"), Type: dto.MetricType_GAUGE.Enum(),
+			Name: new("bad-name"), Type: dto.MetricType_GAUGE.Enum(),
 			Metric: []*dto.Metric{{Gauge: &dto.Gauge{Value: proto.Float64(1)}}},
 		}), "invalid"},
 	} {

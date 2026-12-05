@@ -47,11 +47,16 @@ func DecodeLabelKey(key string) []Label {
 	data := []byte(key)
 	read := func() (string, bool) {
 		n, size := binary.Uvarint(data)
-		if size <= 0 || uint64(len(data)-size) < n {
+		if size <= 0 {
 			return "", false
 		}
-		value := string(data[size : size+int(n)])
-		data = data[size+int(n):]
+		data = data[size:]
+		if n > uint64(len(data)) {
+			return "", false
+		}
+		end := int(n) //nolint:gosec // n is at most len(data), checked above
+		value := string(data[:end])
+		data = data[end:]
 		return value, true
 	}
 	for len(data) > 0 {

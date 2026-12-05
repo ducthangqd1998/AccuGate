@@ -174,7 +174,7 @@ type fileYAML struct {
 // process environment and token files. Relative token file paths are
 // resolved against the configuration file's directory.
 func Load(path string) (Config, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // the operator chooses the configuration path
 	if err != nil {
 		return Config{}, fmt.Errorf("read configuration: %w", err)
 	}
@@ -189,11 +189,11 @@ type secretSource struct {
 }
 
 func readSecretFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // token and TLS paths come from the operator's configuration
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close() //nolint:errcheck // read-only file; closing cannot lose data
+	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxSecretFileSize+1))
 	if err != nil {
 		return nil, err
