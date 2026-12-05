@@ -1,6 +1,9 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+  pull_request:
 
 permissions:
   contents: read
@@ -33,7 +36,7 @@ jobs:
       - name: Validate example configurations
         env:
           BATCH_TOKEN: ci-batch-example
-          CI_TOKEN: ci-job-example
+          CI_TOKEN: ci-job-token-example
           SCRAPE_TOKEN: ci-scrape-example
           ADMIN_TOKEN: ci-admin-example
         run: |
