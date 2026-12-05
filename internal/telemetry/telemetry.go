@@ -81,6 +81,8 @@ var (
 		"Configured series limit of the group.", []string{"group"}, nil)
 	groupBytes = prometheus.NewDesc("accugate_group_state_bytes",
 		"Logical bytes retained by the group.", []string{"group"}, nil)
+	groupLastPush = prometheus.NewDesc("accugate_group_last_push_timestamp_seconds",
+		"Unix time of the group's last committed push. Absent until the first push; replays do not update it.", []string{"group"}, nil)
 	groupBytesLimit = prometheus.NewDesc("accugate_group_state_bytes_limit",
 		"Configured logical byte limit of the group.", []string{"group"}, nil)
 )
@@ -96,6 +98,7 @@ func (c usageCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- groupSeriesLimit
 	ch <- groupBytes
 	ch <- groupBytesLimit
+	ch <- groupLastPush
 }
 
 func (c usageCollector) Collect(ch chan<- prometheus.Metric) {
@@ -104,5 +107,9 @@ func (c usageCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(groupSeriesLimit, prometheus.GaugeValue, float64(g.MaxSeries), g.Group)
 		ch <- prometheus.MustNewConstMetric(groupBytes, prometheus.GaugeValue, float64(g.Bytes), g.Group)
 		ch <- prometheus.MustNewConstMetric(groupBytesLimit, prometheus.GaugeValue, float64(g.MaxBytes), g.Group)
+		if !g.LastPush.IsZero() {
+			ch <- prometheus.MustNewConstMetric(groupLastPush, prometheus.GaugeValue,
+				float64(g.LastPush.UnixNano())/1e9, g.Group)
+		}
 	}
 }

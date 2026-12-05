@@ -54,7 +54,7 @@ Supply `Authorization: Bearer <token>` for push, scrape, discovery and reset req
 | --- | --- | --- |
 | `POST /api/v1/groups/{group}/push` | Group push token | `204` after committing the whole batch in memory. |
 | `GET /metrics/{group}` | Scrape token | `200` with the group's Prometheus text metrics. |
-| `GET /metrics` | Scrape token | `200` with AccuGate runtime and operation metrics, including push outcomes and series and byte usage against limits per group. |
+| `GET /metrics` | Scrape token | `200` with AccuGate runtime and operation metrics, including push outcomes, series and byte usage against limits, and `accugate_group_last_push_timestamp_seconds` per group. Alert on `time() - accugate_group_last_push_timestamp_seconds` to detect jobs that stopped pushing. |
 | `GET /service-discovery` | Scrape token | `200` with Prometheus target groups as JSON when enabled. |
 | `POST /api/v1/admin/groups/{group}/reset` | Admin token | `204` after removing the group's metrics and retry keys when enabled. |
 | `GET /healthz`, `GET /readyz` | Public probes | `200` when the corresponding probe passes. |
