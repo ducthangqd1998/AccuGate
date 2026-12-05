@@ -195,16 +195,22 @@ func TestDeleteRemovesSeriesAndForgetsSources(t *testing.T) {
 		t.Fatalf("forgetting a source kept its bytes: %d -> %d", before, after)
 	}
 	push("# TYPE c_total counter\nc_total{pod=\"p1\",job=\"x\"} 10\n")
-	if got := snapshot(t, st, "a")[0].Series[0].Value; got != 25 {
+	var got float64
+	for _, f := range snapshot(t, st, "a") {
+		if f.Name == "c_total" {
+			got = f.Series[0].Value
+		}
+	}
+	if got != 25 {
 		t.Fatalf("total after a forgotten source returns = %v, want 25", got)
 	}
 
 	if n, err := st.Delete("a", []metrics.Label{{Name: "job", Value: "x"}}); err != nil || n != 2 {
 		t.Fatalf("delete job x = %d, %v", n, err)
 	}
-	got := snapshot(t, st, "a")
-	if len(got) != 1 || got[0].Name != "depth" || len(got[0].Series) != 1 || st.ActiveSeries() != 1 {
-		t.Fatalf("after delete = %+v", got)
+	remaining := snapshot(t, st, "a")
+	if len(remaining) != 1 || remaining[0].Name != "depth" || len(remaining[0].Series) != 1 || st.ActiveSeries() != 1 {
+		t.Fatalf("after delete = %+v", remaining)
 	}
 	if n, err := st.Delete("a", nil); err != nil || n != 1 {
 		t.Fatalf("delete all = %d, %v", n, err)
