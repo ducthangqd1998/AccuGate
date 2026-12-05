@@ -20,6 +20,8 @@ func (g *group) checkRequest(req Request, now time.Time) (bool, error) {
 	return false, nil
 }
 
+// CheckRequest reports whether req repeats a live retry key with the same
+// payload, or returns ErrKeyConflict for a different payload.
 func (s *Store) CheckRequest(name string, req Request) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

@@ -1,3 +1,5 @@
+// Package server implements AccuGate's HTTP API: pushes, scrapes,
+// Pushgateway routes, administration and configuration reloads.
 package server
 
 import (
@@ -21,6 +23,7 @@ import (
 	"github.com/prometheus/common/expfmt"
 )
 
+// Server is the HTTP handler. It owns the store and the active configuration.
 type Server struct {
 	cfg         atomic.Pointer[runtimeConfig]
 	generation  sync.RWMutex
@@ -34,6 +37,7 @@ type Server struct {
 	scrapeSlots chan struct{}
 }
 
+// New returns a ready server for cfg with an empty store.
 func New(cfg config.Config, logger *slog.Logger) *Server {
 	st := store.New(cfg.GlobalLimits, groupLimits(cfg))
 	s := &Server{
@@ -62,6 +66,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
+// BeginShutdown fails readiness and new pushes so traffic drains before exit.
 func (s *Server) BeginShutdown() {
 	s.ready.Store(false)
 }
@@ -321,7 +326,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, gzipped bool)
 		if err != nil {
 			return nil, tooLarge(err)
 		}
-		defer zr.Close()
+		defer zr.Close() //nolint:errcheck // only reports errors already returned by Read
 		body = io.LimitReader(zr, limit+1)
 	}
 	data, err := io.ReadAll(body)
@@ -335,8 +340,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, gzipped bool)
 }
 
 func tooLarge(err error) error {
-	var maxBytes *http.MaxBytesError
-	if errors.As(err, &maxBytes) {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return errBodyTooLarge
 	}
 	return err

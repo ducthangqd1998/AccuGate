@@ -16,8 +16,10 @@ import (
 	"github.com/prometheus/common/model"
 )
 
+// ContentType is the text exposition format AccuGate serves.
 const ContentType = "text/plain; version=0.0.4; charset=utf-8"
 
+// Limits bound the size of one parsed push.
 type Limits struct {
 	MaxSamples         int
 	MaxLabelsPerSeries int
@@ -48,13 +50,9 @@ func Parse(body []byte, format Format, limits Limits, policies Policies, groupin
 	return parseText(body, limits, policies, grouping)
 }
 
-// ParsePush parses the text format. It retains the scalar fast path.
-// Histograms require a second flat parse because the DTO parser folds
-// repeated count and sum lines together.
-func ParsePush(body []byte, limits Limits, policies Policies) ([]Family, int, error) {
-	return parseText(body, limits, policies, nil)
-}
-
+// parseText parses the text format. Histograms and summaries need a second
+// flat pass because the DTO parser folds repeated count and sum lines together
+// and truncates fractional counts.
 func parseText(body []byte, limits Limits, policies Policies, grouping []Label) ([]Family, int, error) {
 	parser := expfmt.NewTextParser(model.LegacyValidation)
 	parsed, err := parser.TextToMetricFamilies(bytes.NewReader(body))

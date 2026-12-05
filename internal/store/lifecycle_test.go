@@ -22,7 +22,7 @@ func TestHistogramsMergeAndReserveNames(t *testing.T) {
 		t.Helper()
 		text := fmt.Sprintf("# TYPE h histogram\nh_bucket{le=%q} %d\nh_bucket{le=\"+Inf\"} %d\nh_sum -2\nh_count %d\n",
 			boundary, n, n, n)
-		batch, _, err := metrics.ParsePush([]byte(text), limits, policy)
+		batch, _, err := metrics.Parse([]byte(text), metrics.Text, limits, policy, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,7 +65,7 @@ func TestGaugeModesAndExpiry(t *testing.T) {
 					"total": {Gauge: metrics.Sum, TTL: time.Second}, "low": {Gauge: metrics.Min}, "high": {Gauge: metrics.Max},
 				},
 			}
-			out, _, err := metrics.ParsePush([]byte(input), parseLimits, options)
+			out, _, err := metrics.Parse([]byte(input), metrics.Text, parseLimits, options, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -111,7 +111,7 @@ func TestExpiredFamilyDoesNotPinSchemaBeforeSweep(t *testing.T) {
 			t.Helper()
 			limits := parseLimits
 			limits.MaxBuckets = 4
-			out, _, err := metrics.ParsePush([]byte(text), limits, metrics.Policies{Default: policy})
+			out, _, err := metrics.Parse([]byte(text), metrics.Text, limits, metrics.Policies{Default: policy}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

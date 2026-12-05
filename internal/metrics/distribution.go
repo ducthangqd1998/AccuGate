@@ -15,6 +15,7 @@ type Native struct {
 	Negative      []NativeBucket
 }
 
+// NativeBucket is a populated native histogram bucket with its absolute count.
 type NativeBucket struct {
 	Index int32
 	Count uint64

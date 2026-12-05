@@ -1,3 +1,5 @@
+// Package store holds aggregated metric state per group in memory, enforces
+// quotas and commits each push atomically.
 package store
 
 import (
@@ -5,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +16,7 @@ import (
 	"github.com/ducthangqd1998/AccuGate/internal/metrics"
 )
 
+// Errors returned by store operations.
 var (
 	ErrUnknownGroup = errors.New("unknown metric group")
 	ErrQuota        = errors.New("metric group or global quota exceeded")
@@ -21,6 +25,7 @@ var (
 	ErrKeyConflict  = errors.New("idempotency key already has a different payload")
 )
 
+// Limits bound a group's or the whole store's series and bytes.
 type Limits struct {
 	MaxSeries int
 	MaxBytes  int64
@@ -45,6 +50,8 @@ func (u *usage) sub(removed usage) {
 	u.bytes -= removed.bytes
 }
 
+// Request identifies a push for idempotent retries. An empty Key disables
+// retry detection.
 type Request struct {
 	Key     string
 	Digest  [sha256.Size]byte
@@ -87,6 +94,7 @@ type Store struct {
 	expired  int // records reclaimed outside Expire, reported by its next call
 }
 
+// New returns an empty store with the global and per-group limits.
 func New(limits Limits, groups map[string]Limits) *Store {
 	s := &Store{limits: limits, groups: make(map[string]*group, len(groups))}
 	for name, limit := range groups {
@@ -183,9 +191,7 @@ func (s *Store) Push(ctx context.Context, groupName string, batch []metrics.Fami
 		}
 		update.apply(g)
 	}
-	for wire, name := range newNames {
-		g.names[wire] = name
-	}
+	maps.Copy(g.names, newNames)
 	g.used.add(added)
 	g.lastPush = now
 	if req.Key != "" {
@@ -273,6 +279,7 @@ func (s *Store) Snapshot(groupName string) ([]metrics.Family, error) {
 	return out, nil
 }
 
+// ActiveSeries returns the number of exported series across groups.
 func (s *Store) ActiveSeries() int {
 	s.quota.Lock()
 	defer s.quota.Unlock()

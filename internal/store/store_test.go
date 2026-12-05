@@ -18,7 +18,7 @@ var parseLimits = metrics.Limits{
 
 func parse(t *testing.T, text string) []metrics.Family {
 	t.Helper()
-	batch, _, err := metrics.ParsePush([]byte(text), parseLimits, metrics.Policies{Default: metrics.Policy{Counter: metrics.Delta}})
+	batch, _, err := metrics.Parse([]byte(text), metrics.Text, parseLimits, metrics.Policies{Default: metrics.Policy{Counter: metrics.Delta}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestConcurrentGroupsKeepGlobalAccounting(t *testing.T) {
 		wg.Go(func() {
 			for i := range 200 {
 				text := fmt.Sprintf("# TYPE m gauge\nm{slot=\"%d\"} 1\n", (worker*200+i)%80)
-				batch, _, err := metrics.ParsePush([]byte(text), parseLimits, policy)
+				batch, _, err := metrics.Parse([]byte(text), metrics.Text, parseLimits, policy, nil)
 				if err != nil {
 					t.Error(err)
 					return

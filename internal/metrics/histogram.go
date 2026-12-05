@@ -15,15 +15,19 @@ import (
 	"github.com/prometheus/common/model"
 )
 
-// Classic text samples encode counts as float64. Keep both inputs and totals
-// within the range where all supported integer counts are exactly represented.
+// MaxHistogramCount bounds histogram and summary counts. Classic text samples
+// encode counts as float64, so inputs and totals stay within the range where
+// every integer is exactly represented.
 const MaxHistogramCount = 1<<53 - 1
 
+// Bucket is a classic histogram bucket with its cumulative count.
 type Bucket struct {
 	Upper float64
 	Count uint64
 }
 
+// Distribution is a histogram value: count, sum, classic buckets and an
+// optional native part.
 type Distribution struct {
 	Count   uint64
 	Sum     float64
@@ -246,10 +250,13 @@ func (entry *histogramSeries) validate() error {
 	return nil
 }
 
+// LabelNameValid reports whether name is a legacy label name that is not
+// reserved for Prometheus internals.
 func LabelNameValid(name string) bool {
 	return model.LegacyValidation.IsValidLabelName(name) && !strings.HasPrefix(name, "__")
 }
 
+// MetricNameValid reports whether name is a legacy metric name.
 func MetricNameValid(name string) bool {
 	return model.LegacyValidation.IsValidMetricName(name)
 }

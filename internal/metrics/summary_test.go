@@ -17,7 +17,7 @@ func TestSummaryAndUntyped(t *testing.T) {
 	limits.MaxBuckets = 4
 	policies := Policies{Default: Policy{Summary: Latest, Untyped: Sum}}
 	text := summaryText + "build_number 42\n"
-	batch, count, err := ParsePush([]byte(text), limits, policies)
+	batch, count, err := Parse([]byte(text), Text, limits, policies, nil)
 	if err != nil || count != 5 || len(batch) != 2 {
 		t.Fatalf("parse = %d families, count %d, error %v", len(batch), count, err)
 	}
@@ -35,7 +35,7 @@ func TestSummaryAndUntyped(t *testing.T) {
 		}
 	}
 	var output bytes.Buffer
-	if err := WriteText(&output, batch); err != nil {
+	if err := Write(&output, batch, Text); err != nil {
 		t.Fatal(err)
 	}
 	want := "# TYPE build_number untyped\nbuild_number 42\n" +
@@ -67,7 +67,7 @@ func TestSummaryAndUntypedRejections(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, _, err := ParsePush([]byte(tt.input), limits, tt.policies)
+			_, _, err := Parse([]byte(tt.input), Text, limits, tt.policies, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.reason) {
 				t.Fatalf("error = %v, want %q", err, tt.reason)
 			}

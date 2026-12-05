@@ -14,7 +14,7 @@ func parseMode(t *testing.T, text string, policy metrics.Policy) []metrics.Famil
 	t.Helper()
 	limits := parseLimits
 	limits.MaxBuckets = 4
-	out, _, err := metrics.ParsePush([]byte(text), limits, metrics.Policies{Default: policy})
+	out, _, err := metrics.Parse([]byte(text), metrics.Text, limits, metrics.Policies{Default: policy}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

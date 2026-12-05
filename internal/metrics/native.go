@@ -105,11 +105,11 @@ func encodeSpans(buckets []NativeBucket) ([]*dto.BucketSpan, []int64) {
 	for i, bucket := range buckets {
 		switch {
 		case i == 0:
-			spans = append(spans, &dto.BucketSpan{Offset: ptr(bucket.Index), Length: ptr(uint32(1))})
+			spans = append(spans, &dto.BucketSpan{Offset: new(bucket.Index), Length: new(uint32(1))})
 		case bucket.Index == buckets[i-1].Index+1:
 			*spans[len(spans)-1].Length++
 		default:
-			spans = append(spans, &dto.BucketSpan{Offset: ptr(bucket.Index - buckets[i-1].Index - 1), Length: ptr(uint32(1))})
+			spans = append(spans, &dto.BucketSpan{Offset: new(bucket.Index - buckets[i-1].Index - 1), Length: new(uint32(1))})
 		}
 		deltas = append(deltas, int64(bucket.Count)-previous)
 		previous = int64(bucket.Count)
@@ -117,17 +117,15 @@ func encodeSpans(buckets []NativeBucket) ([]*dto.BucketSpan, []int64) {
 	return spans, deltas
 }
 
-func ptr[T any](v T) *T { return &v }
-
 // nativeDTO fills the native fields of an exposed histogram.
 func nativeDTO(out *dto.Histogram, native *Native) {
-	out.Schema = ptr(native.Schema)
-	out.ZeroThreshold = ptr(native.ZeroThreshold)
-	out.ZeroCount = ptr(native.ZeroCount)
+	out.Schema = new(native.Schema)
+	out.ZeroThreshold = new(native.ZeroThreshold)
+	out.ZeroCount = new(native.ZeroCount)
 	out.PositiveSpan, out.PositiveDelta = encodeSpans(native.Positive)
 	out.NegativeSpan, out.NegativeDelta = encodeSpans(native.Negative)
 	if len(out.PositiveSpan) == 0 && len(out.NegativeSpan) == 0 && native.ZeroThreshold == 0 && native.ZeroCount == 0 {
 		// An empty no-op span marks the histogram as native for scrapers.
-		out.PositiveSpan = []*dto.BucketSpan{{Offset: ptr(int32(0)), Length: ptr(uint32(0))}}
+		out.PositiveSpan = []*dto.BucketSpan{{Offset: new(int32(0)), Length: new(uint32(0))}}
 	}
 }
