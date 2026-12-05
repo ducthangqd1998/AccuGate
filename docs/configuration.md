@@ -77,6 +77,8 @@ Supply `Authorization: Bearer <token>` for push, scrape, discovery and reset req
 | `DELETE /pushgateway/{group}/metrics/job/{job}{/label/value}` | Group push token or admin token | `202` after removing the grouping key's series. |
 | `GET /metrics/{group}` | Server or group scrape token | `200` with the group's metrics, as delimited protobuf when the scraper prefers it and as text otherwise. |
 | `GET /metrics` | Scrape token | `200` with AccuGate runtime and operation metrics, including push outcomes, series and byte usage against limits, and `accugate_group_last_push_timestamp_seconds` per group. Alert on `time() - accugate_group_last_push_timestamp_seconds` to detect jobs that stopped pushing. |
+| `GET /api/v1/groups` | Server scrape token or admin token | `200` with every group's `series`, `max_series`, `bytes`, `max_bytes` and `last_push` (RFC 3339, absent before the first push) as JSON. |
+| `GET /api/v1/groups/{group}` | Server or group scrape token, or admin token | `200` with the same fields for one group plus `metrics`: each metric's `name`, `type`, `mode` and `series`. Series are counted as for quotas, so expired series count until the sweep reclaims them. |
 | `GET /service-discovery` | Scrape token | `200` with Prometheus target groups as JSON when enabled. |
 | `POST /api/v1/admin/groups/{group}/reset` | Admin token | `204` after removing the group's metrics and retry keys when enabled. |
 | `GET /healthz`, `GET /readyz` | Public probes | `200` when the corresponding probe passes. |

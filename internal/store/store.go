@@ -312,3 +312,34 @@ func (s *Store) Usage() []GroupUsage {
 	slices.SortFunc(out, func(a, b GroupUsage) int { return strings.Compare(a.Group, b.Group) })
 	return out
 }
+
+// FamilyUsage is one metric's share of its group's series quota.
+type FamilyUsage struct {
+	Name   string
+	Kind   metrics.Kind
+	Mode   metrics.Mode
+	Series int // exported series, as counted toward max_series
+}
+
+// Status returns one group's usage and its metrics sorted by name. Expired
+// series count until the sweep reclaims them, as they do for quotas.
+func (s *Store) Status(name string) (GroupUsage, []FamilyUsage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.groups[name]
+	if !ok {
+		return GroupUsage{}, nil, ErrUnknownGroup
+	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	usage := GroupUsage{
+		Group: name, Series: g.used.series, MaxSeries: g.limits.MaxSeries,
+		Bytes: g.used.bytes, MaxBytes: g.limits.MaxBytes, LastPush: g.lastPush,
+	}
+	families := make([]FamilyUsage, 0, len(g.families))
+	for familyName, f := range g.families {
+		families = append(families, FamilyUsage{Name: familyName, Kind: f.kind, Mode: f.mode, Series: f.used})
+	}
+	slices.SortFunc(families, func(a, b FamilyUsage) int { return strings.Compare(a.Name, b.Name) })
+	return usage, families, nil
+}
