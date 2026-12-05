@@ -27,7 +27,8 @@ type Bucket struct {
 type Distribution struct {
 	Count   uint64
 	Sum     float64
-	Buckets []Bucket // Includes the final +Inf bucket.
+	Buckets []Bucket // Classic buckets including +Inf; empty for a native-only histogram.
+	Native  *Native  // Native buckets, from protobuf input only.
 }
 
 // WireNames lists the sample names a family exposes, which no other family
@@ -223,8 +224,11 @@ func dtoLabels(raw []*dto.LabelPair) []Label {
 
 func (entry *histogramSeries) validate() error {
 	hist := entry.series.Hist
-	if !entry.hasCount || !entry.hasSum || len(hist.Buckets) == 0 {
+	if !entry.hasCount || !entry.hasSum || (len(hist.Buckets) == 0 && hist.Native == nil) {
 		return errors.New("histogram requires count, sum and buckets")
+	}
+	if len(hist.Buckets) == 0 {
+		return nil
 	}
 	slices.SortFunc(hist.Buckets, func(a, b Bucket) int { return cmp.Compare(a.Upper, b.Upper) })
 	terminal := hist.Buckets[len(hist.Buckets)-1]

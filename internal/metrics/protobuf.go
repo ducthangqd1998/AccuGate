@@ -66,7 +66,8 @@ func sampleCount(raw *dto.MetricFamily) int {
 	for _, metric := range raw.Metric {
 		switch raw.GetType() {
 		case dto.MetricType_HISTOGRAM:
-			count += len(metric.GetHistogram().GetBucket()) + 3
+			h := metric.GetHistogram()
+			count += len(h.GetBucket()) + len(h.GetPositiveDelta()) + len(h.GetNegativeDelta()) + 3
 		case dto.MetricType_SUMMARY:
 			count += len(metric.GetSummary().GetQuantile()) + 2
 		default:
@@ -115,9 +116,6 @@ func protobufHistogramSeries(metric *dto.Metric, limits Limits, drop []string) (
 	if hist.SampleCountFloat != nil {
 		return Series{}, errors.New("float histograms are unsupported")
 	}
-	if hist.Schema != nil || len(hist.PositiveSpan) > 0 || len(hist.NegativeSpan) > 0 || hist.ZeroCount != nil {
-		return Series{}, errors.New("native histograms are unsupported")
-	}
 	for _, label := range metric.Label {
 		if label.GetName() == "le" {
 			return Series{}, errors.New("histogram labels must not include le")
@@ -148,8 +146,14 @@ func protobufHistogramSeries(metric *dto.Metric, limits Limits, drop []string) (
 		}
 		dist.Buckets = append(dist.Buckets, Bucket{Upper: upper, Count: bucket.GetCumulativeCount()})
 	}
+	if isNative(hist) {
+		if dist.Native, err = parseNative(hist, limits); err != nil {
+			return Series{}, err
+		}
+	}
 	// Protobuf clients usually leave the +Inf bucket implicit in the count.
-	if n := len(dist.Buckets); n == 0 || !math.IsInf(dist.Buckets[n-1].Upper, 1) {
+	// A native histogram without classic buckets stays native-only.
+	if n := len(dist.Buckets); (n > 0 || dist.Native == nil) && (n == 0 || !math.IsInf(dist.Buckets[n-1].Upper, 1)) {
 		dist.Buckets = append(dist.Buckets, Bucket{Upper: math.Inf(1), Count: dist.Count})
 	}
 	if len(dist.Buckets) > limits.MaxBuckets {

@@ -1,0 +1,173 @@
+package metrics
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"math/rand/v2"
+	"reflect"
+	"strings"
+	"testing"
+
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"google.golang.org/protobuf/proto"
+)
+
+var nativeLimits = func() Limits {
+	limits := testLimits
+	limits.MaxBuckets = 8
+	limits.MaxSamples = 32
+	return limits
+}()
+
+func nativeFamily(h *dto.Histogram) *dto.MetricFamily {
+	return &dto.MetricFamily{
+		Name: proto.String("rpc_seconds"), Type: dto.MetricType_HISTOGRAM.Enum(),
+		Metric: []*dto.Metric{{Histogram: h}},
+	}
+}
+
+func sampleNative() *dto.Histogram {
+	return &dto.Histogram{
+		SampleCount: proto.Uint64(5), SampleSum: proto.Float64(2.5),
+		Schema: proto.Int32(3), ZeroThreshold: proto.Float64(1e-128), ZeroCount: proto.Uint64(1),
+		PositiveSpan:  []*dto.BucketSpan{{Offset: proto.Int32(0), Length: proto.Uint32(2)}, {Offset: proto.Int32(2), Length: proto.Uint32(1)}},
+		PositiveDelta: []int64{1, 1, -1},
+	}
+}
+
+func TestSpanRoundTrip(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range 200 {
+		var buckets []NativeBucket
+		index := int32(rng.IntN(20) - 10)
+		for range rng.IntN(12) {
+			index += int32(rng.IntN(4)) + 1
+			buckets = append(buckets, NativeBucket{Index: index, Count: uint64(rng.IntN(9)) + 1})
+		}
+		spans, deltas := encodeSpans(buckets)
+		got, err := decodeSpans(spans, deltas)
+		if err != nil || !reflect.DeepEqual(got, buckets) {
+			t.Fatalf("round trip of %v = %v, %v", buckets, got, err)
+		}
+	}
+}
+
+func TestParseNativeHistogram(t *testing.T) {
+	t.Parallel()
+	policies := Policies{Default: Policy{Histogram: Delta}}
+	batch, count, err := Parse(encodeProtobuf(t, nativeFamily(sampleNative())), Protobuf, nativeLimits, policies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hist := batch[0].Series[0].Hist
+	want := &Native{Schema: 3, ZeroThreshold: 1e-128, ZeroCount: 1,
+		Positive: []NativeBucket{{0, 1}, {1, 2}, {4, 1}}}
+	if count != 6 || len(hist.Buckets) != 0 || !reflect.DeepEqual(hist.Native, want) {
+		t.Fatalf("native histogram = %+v (count %d), want %+v", hist, count, want)
+	}
+
+	var buf bytes.Buffer
+	if err := Write(&buf, batch, Protobuf); err != nil {
+		t.Fatal(err)
+	}
+	decoded := &dto.MetricFamily{}
+	if err := expfmt.NewDecoder(&buf, expfmt.FmtProtoDelim).Decode(decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !proto.Equal(decoded.Metric[0].Histogram, sampleNative()) {
+		t.Fatalf("protobuf exposition = %v", decoded.Metric[0].Histogram)
+	}
+
+	buf.Reset()
+	if err := Write(&buf, batch, Text); err != nil {
+		t.Fatal(err)
+	}
+	if want := "# TYPE rpc_seconds histogram\nrpc_seconds_bucket{le=\"+Inf\"} 5\nrpc_seconds_sum 2.5\nrpc_seconds_count 5\n"; buf.String() != want {
+		t.Fatalf("text exposition = %q, want %q", buf.String(), want)
+	}
+}
+
+func TestEmptyNativeHistogramStaysNative(t *testing.T) {
+	t.Parallel()
+	empty := &dto.Histogram{SampleCount: proto.Uint64(0), SampleSum: proto.Float64(0), Schema: proto.Int32(0),
+		PositiveSpan: []*dto.BucketSpan{{Offset: proto.Int32(0), Length: proto.Uint32(0)}}}
+	batch, _, err := Parse(encodeProtobuf(t, nativeFamily(empty)), Protobuf, nativeLimits, Policies{Default: Policy{Histogram: Latest}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := Write(&buf, batch, Protobuf); err != nil {
+		t.Fatal(err)
+	}
+	decoded := &dto.MetricFamily{}
+	if err := expfmt.NewDecoder(&buf, expfmt.FmtProtoDelim).Decode(decoded); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	if spans := decoded.Metric[0].Histogram.PositiveSpan; len(spans) != 1 {
+		t.Fatalf("empty native histogram lost its marker span: %v", decoded.Metric[0].Histogram)
+	}
+}
+
+func TestInvalidNativeHistograms(t *testing.T) {
+	t.Parallel()
+	policies := Policies{Default: Policy{Histogram: Delta}}
+	for _, tt := range []struct {
+		name   string
+		mutate func(*dto.Histogram)
+		reason string
+	}{
+		{"schema too high", func(h *dto.Histogram) { h.Schema = proto.Int32(9) }, "schema"},
+		{"custom buckets", func(h *dto.Histogram) { h.Schema = proto.Int32(-53) }, "schema"},
+		{"negative threshold", func(h *dto.Histogram) { h.ZeroThreshold = proto.Float64(-1) }, "zero threshold"},
+		{"missing delta", func(h *dto.Histogram) { h.PositiveDelta = h.PositiveDelta[:2] }, "disagree"},
+		{"extra delta", func(h *dto.Histogram) { h.PositiveDelta = append(h.PositiveDelta, 1) }, "disagree"},
+		{"negative bucket", func(h *dto.Histogram) { h.PositiveDelta = []int64{1, -2, 1} }, "non-negative"},
+		{"overlapping spans", func(h *dto.Histogram) { h.PositiveSpan[1].Offset = proto.Int32(-1) }, "overlap"},
+		{"count below buckets", func(h *dto.Histogram) { h.SampleCount = proto.Uint64(4) }, "less than"},
+		{"float buckets", func(h *dto.Histogram) { h.PositiveDelta, h.PositiveCount = nil, []float64{1, 2, 1} }, "float"},
+		{"too many buckets", func(h *dto.Histogram) {
+			h.PositiveSpan = []*dto.BucketSpan{{Offset: proto.Int32(0), Length: proto.Uint32(9)}}
+			h.PositiveDelta = []int64{1, 0, 0, 0, 0, 0, 0, 0, 0}
+			h.SampleCount = proto.Uint64(10)
+		}, "bucket limit"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := sampleNative()
+			tt.mutate(h)
+			_, _, err := Parse(encodeProtobuf(t, nativeFamily(h)), Protobuf, nativeLimits, policies)
+			if err == nil || !strings.Contains(err.Error(), tt.reason) {
+				t.Fatalf("error = %v, want %q", err, tt.reason)
+			}
+		})
+	}
+}
+
+func TestNativeAddAndIncrease(t *testing.T) {
+	t.Parallel()
+	dist := func(count uint64, zero uint64, buckets ...NativeBucket) *Distribution {
+		return &Distribution{Count: count, Native: &Native{Schema: 1, ZeroCount: zero, Positive: buckets}}
+	}
+	a := dist(3, 1, NativeBucket{0, 1}, NativeBucket{2, 1})
+	b := dist(4, 0, NativeBucket{1, 2}, NativeBucket{2, 2})
+	sum, ok := a.Add(b)
+	if !ok || !reflect.DeepEqual(sum, dist(7, 1, NativeBucket{0, 1}, NativeBucket{1, 2}, NativeBucket{2, 3})) {
+		t.Fatalf("sum = %+v", sum.Native)
+	}
+	inc := Increase(sum, a)
+	if !reflect.DeepEqual(inc, dist(4, 0, NativeBucket{1, 2}, NativeBucket{2, 2})) {
+		t.Fatalf("increase = %+v %+v", inc, inc.Native)
+	}
+	lostBucket := dist(5, 1, NativeBucket{2, 4})
+	if got := Increase(lostBucket, a); !reflect.DeepEqual(got, lostBucket) {
+		t.Fatalf("a vanished bucket is a reset; increase = %+v", got.Native)
+	}
+	otherSchema := dist(9, 1, NativeBucket{0, 8})
+	otherSchema.Native.Schema = 2
+	if SameLayout(a, otherSchema) {
+		t.Fatal("different schemas reported mergeable")
+	}
+}

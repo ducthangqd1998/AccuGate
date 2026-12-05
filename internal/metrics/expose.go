@@ -4,20 +4,48 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
+
+	"google.golang.org/protobuf/encoding/protodelim"
 
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 )
 
-// WriteText sorts and encodes a detached snapshot.
+// ProtobufContentType is the delimited protobuf scrape format, which carries
+// native histograms.
+var ProtobufContentType = string(expfmt.FmtProtoDelim)
+
+// NegotiateScrape picks protobuf when the scraper prefers it, as Prometheus
+// does when it ingests native histograms, and the text format otherwise.
+func NegotiateScrape(h http.Header) Format {
+	if expfmt.NegotiateAccept(h, expfmt.FmtProtoDelim, expfmt.FmtText).FormatType() == expfmt.TypeProtoDelim {
+		return Protobuf
+	}
+	return Text
+}
+
+// WriteText sorts and encodes a detached snapshot in the text format. Native
+// histograms are reduced to their count, sum and classic buckets.
 func WriteText(w io.Writer, snapshot []Family) error {
+	return Write(w, snapshot, Text)
+}
+
+// Write sorts and encodes a detached snapshot.
+func Write(w io.Writer, snapshot []Family, format Format) error {
 	writer := bufio.NewWriter(w)
 	slices.SortFunc(snapshot, func(a, b Family) int { return strings.Compare(a.Name, b.Name) })
 	for _, family := range snapshot {
 		slices.SortFunc(family.Series, func(a, b Series) int { return strings.Compare(a.Key, b.Key) })
-		if _, err := expfmt.MetricFamilyToText(writer, metricFamily(family)); err != nil {
+		var err error
+		if format == Protobuf {
+			_, err = protodelim.MarshalTo(writer, metricFamily(family))
+		} else {
+			_, err = expfmt.MetricFamilyToText(writer, metricFamily(family))
+		}
+		if err != nil {
 			return fmt.Errorf("encode metric family: %w", err)
 		}
 	}
@@ -62,6 +90,9 @@ func metricFamily(family Family) *dto.MetricFamily {
 				sample.Histogram.Bucket = append(sample.Histogram.Bucket, &dto.Bucket{
 					UpperBound: &bucket.Upper, CumulativeCount: &bucket.Count,
 				})
+			}
+			if hist.Native != nil {
+				nativeDTO(sample.Histogram, hist.Native)
 			}
 		case Summary:
 			summary := series.Summary
