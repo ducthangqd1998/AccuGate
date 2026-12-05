@@ -105,9 +105,13 @@ func TestRejectionsLeaveStateUnchanged(t *testing.T) {
 		t.Fatalf("initial push = %d %q", w.Code, w.Body.String())
 	}
 	wrongMedia := request(http.MethodPost, pushA, "token-a", gauge)
-	wrongMedia.Header.Set("Content-Type", "text/plain; version=1.0.0")
-	gzip := request(http.MethodPost, pushA, "token-a", gauge)
-	gzip.Header.Set("Content-Encoding", "gzip")
+	wrongMedia.Header.Set("Content-Type", "text/plain; version=2.0.0")
+	brotli := request(http.MethodPost, pushA, "token-a", gauge)
+	brotli.Header.Set("Content-Encoding", "br")
+	notGzip := request(http.MethodPost, pushA, "token-a", gauge)
+	notGzip.Header.Set("Content-Encoding", "gzip")
+	textProtobuf := request(http.MethodPost, pushA, "token-a", gauge)
+	textProtobuf.Header.Set("Content-Type", "application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=text")
 	unknownLength := request(http.MethodPost, pushA, "token-a", strings.Repeat("x", 129))
 	unknownLength.ContentLength = -1
 
@@ -123,7 +127,9 @@ func TestRejectionsLeaveStateUnchanged(t *testing.T) {
 		{"unknown group looks unauthorized", request(http.MethodPost, "/api/v1/groups/nope/push", "token-a", gauge), http.StatusUnauthorized},
 		{"unknown group without token", request(http.MethodPost, "/api/v1/groups/nope/push", "", gauge), http.StatusUnauthorized},
 		{"unsupported content type", wrongMedia, http.StatusUnsupportedMediaType},
-		{"unsupported encoding", gzip, http.StatusUnsupportedMediaType},
+		{"unsupported encoding", brotli, http.StatusUnsupportedMediaType},
+		{"unsupported protobuf encoding", textProtobuf, http.StatusUnsupportedMediaType},
+		{"invalid gzip body", notGzip, http.StatusBadRequest},
 		{"known oversized body", request(http.MethodPost, pushA, "token-a", strings.Repeat("x", 129)), http.StatusRequestEntityTooLarge},
 		{"streamed oversized body", unknownLength, http.StatusRequestEntityTooLarge},
 		{"invalid counter mode", request(http.MethodPost, pushB, "token-b", "# TYPE clicks_total counter\nclicks_total 1\n"), http.StatusBadRequest},

@@ -23,7 +23,7 @@ curl --fail-with-body -H "Authorization: Bearer $SCRAPE_TOKEN" \
   http://127.0.0.1:9091/metrics/batch-jobs
 ```
 
-Push with `Content-Type: text/plain; version=0.0.4` and explicit `TYPE` declarations. Use a fresh producer registry per job run to send the run's increments as deltas. Self-metrics are at `/metrics` and require the scrape token. Health and readiness are at `/healthz` and `/readyz`.
+Push the Prometheus text format with explicit `TYPE` declarations, or delimited protobuf, optionally gzip-compressed. Use a fresh producer registry per job run to send the run's increments as deltas. Self-metrics are at `/metrics` and require the scrape token. Health and readiness are at `/healthz` and `/readyz`.
 
 For local Prometheus, save the scraper credential in the example credentials file, then check and load the configuration.
 
