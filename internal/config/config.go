@@ -77,9 +77,12 @@ type Server struct {
 // Group holds one group's credentials, aggregation policies and limits.
 type Group struct {
 	PushTokens Tokens
-	Policies   metrics.Policies
-	Limits     store.Limits
-	Rate       Rate
+	// ScrapeTokens may read only this group, in addition to the server's
+	// scrape tokens. Empty means only the server's scrape tokens.
+	ScrapeTokens Tokens
+	Policies     metrics.Policies
+	Limits       store.Limits
+	Rate         Rate
 	// MaxInflightPushes caps the group's admitted pushes so one slow or busy
 	// producer cannot take every server slot. Zero means no group cap.
 	MaxInflightPushes int
@@ -157,11 +160,13 @@ type aggregationYAML struct {
 }
 
 type groupYAML struct {
-	TokenEnv   string                     `yaml:"token_env"`
-	TokenFile  string                     `yaml:"token_file"`
-	Rules      map[string]aggregationYAML `yaml:"rules"`
-	Rate       Rate                       `yaml:"rate_limit"`
-	policyYAML `yaml:",inline"`
+	TokenEnv        string                     `yaml:"token_env"`
+	TokenFile       string                     `yaml:"token_file"`
+	ScrapeTokenEnv  string                     `yaml:"scrape_token_env"`
+	ScrapeTokenFile string                     `yaml:"scrape_token_file"`
+	Rules           map[string]aggregationYAML `yaml:"rules"`
+	Rate            Rate                       `yaml:"rate_limit"`
+	policyYAML      `yaml:",inline"`
 }
 
 type fileYAML struct {
@@ -319,6 +324,11 @@ func parse(data []byte, secrets secretSource) (Config, error) {
 			group.Policies.Rules[metricName] = policy
 		}
 		group.PushTokens, err = creds.resolve(fmt.Sprintf("group %q", name), "token", overrides.TokenEnv, overrides.TokenFile, true)
+		if err != nil {
+			return Config{}, err
+		}
+		group.ScrapeTokens, err = creds.resolve(fmt.Sprintf("group %q scrape credential", name), "scrape_token",
+			overrides.ScrapeTokenEnv, overrides.ScrapeTokenFile, false)
 		if err != nil {
 			return Config{}, err
 		}

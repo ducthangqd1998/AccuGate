@@ -269,3 +269,26 @@ func TestUTF8NameValidation(t *testing.T) {
 		t.Fatalf("UTF-8 configuration = %+v", cfg.ParserLimits)
 	}
 }
+
+func TestGroupScrapeTokens(t *testing.T) {
+	t.Parallel()
+	env := func(name string) (string, bool) {
+		if name == "BATCH_READ" {
+			return "batch-read-token-1", true
+		}
+		return testEnv(name)
+	}
+	text := strings.Replace(validConfig, "    token_env: BATCH_TOKEN\n", "    token_env: BATCH_TOKEN\n    scrape_token_env: BATCH_READ\n", 1)
+	cfg, err := parse([]byte(text), envOnly(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Tokens{sha256.Sum256([]byte("batch-read-token-1"))}); !slices.Equal(cfg.Groups["batch"].ScrapeTokens, want) ||
+		len(cfg.Groups["ci"].ScrapeTokens) != 0 {
+		t.Fatalf("group scrape tokens = %v, %v", cfg.Groups["batch"].ScrapeTokens, cfg.Groups["ci"].ScrapeTokens)
+	}
+	reused := strings.Replace(validConfig, "    token_env: BATCH_TOKEN\n", "    token_env: BATCH_TOKEN\n    scrape_token_env: BATCH_TOKEN\n", 1)
+	if _, err := parse([]byte(reused), envOnly(env)); err == nil || !strings.Contains(err.Error(), "reuses a token") {
+		t.Fatalf("push token reused for reading: %v", err)
+	}
+}

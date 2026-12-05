@@ -307,6 +307,12 @@
               "token_file": {
                 "$ref": "#/definitions/filePath"
               },
+              "scrape_token_env": {
+                "$ref": "#/definitions/environmentVariable"
+              },
+              "scrape_token_file": {
+                "$ref": "#/definitions/filePath"
+              },
               "max_series": {
                 "$ref": "#/definitions/positiveInteger"
               },
@@ -384,7 +390,13 @@
                   ]
                 }
               }
-            ]
+            ],
+            "not": {
+              "required": [
+                "scrape_token_env",
+                "scrape_token_file"
+              ]
+            }
           }
         }
       }

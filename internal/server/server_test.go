@@ -300,3 +300,33 @@ func TestTokenSetsAndBasicAuth(t *testing.T) {
 		t.Fatalf("token as user name = %d, challenges %v", w.Code, w.Header().Values("WWW-Authenticate"))
 	}
 }
+
+func TestGroupScrapeTokens(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	a := cfg.Groups["a"]
+	a.ScrapeTokens = config.Tokens{sha256.Sum256([]byte("read-a-token"))}
+	cfg.Groups["a"] = a
+	cfg.Server.DiscoveryAddress = "127.0.0.1:9091"
+	s := New(cfg, slog.New(slog.DiscardHandler))
+	if w := serve(s, request(http.MethodPost, pushA, "token-a", gauge)); w.Code != http.StatusNoContent {
+		t.Fatalf("push = %d", w.Code)
+	}
+	for _, tt := range []struct {
+		path, token string
+		want        int
+	}{
+		{"/metrics/a", "read-a-token", http.StatusOK},
+		{"/metrics/a", "read-token", http.StatusOK},
+		{"/metrics/b", "read-token", http.StatusOK},
+		{"/metrics/b", "read-a-token", http.StatusUnauthorized},
+		{"/metrics/missing", "read-a-token", http.StatusUnauthorized},
+		{"/metrics/missing", "read-token", http.StatusNotFound},
+		{"/metrics", "read-a-token", http.StatusUnauthorized},
+		{"/service-discovery", "read-a-token", http.StatusUnauthorized},
+	} {
+		if w := serve(s, request(http.MethodGet, tt.path, tt.token, "")); w.Code != tt.want {
+			t.Errorf("GET %s with %s = %d, want %d", tt.path, tt.token, w.Code, tt.want)
+		}
+	}
+}
