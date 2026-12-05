@@ -2,6 +2,10 @@ package config
 
 import (
 	"crypto/sha256"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +36,11 @@ func testEnv(name string) (string, bool) {
 	return value, ok
 }
 
+// envOnly resolves credentials from lookup and refuses token files.
+func envOnly(lookup func(string) (string, bool)) secretSource {
+	return secretSource{lookupEnv: lookup, readFile: func(string) ([]byte, error) { return nil, os.ErrNotExist }}
+}
+
 func TestP1PolicyInheritance(t *testing.T) {
 	t.Parallel()
 	yamlText := `server:
@@ -56,12 +65,12 @@ groups:
         ttl: 0s
         drop_labels: []
 `
-	cfg, err := parse([]byte(yamlText), func(name string) (string, bool) {
+	cfg, err := parse([]byte(yamlText), envOnly(func(name string) (string, bool) {
 		if name == "ADMIN_TOKEN" {
 			return "admin-reset-secret", true
 		}
 		return testEnv(name)
-	})
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +82,7 @@ groups:
 	if rule.ModeFor(metrics.Gauge) != metrics.Latest || rule.TTL != 0 || len(rule.DropLabels) != 0 || rule.Histogram != metrics.Delta {
 		t.Fatalf("exact rule = %+v", rule)
 	}
-	if !cfg.Server.AdminEnabled || cfg.Server.DiscoveryAddress != "accugate.local:9091" ||
+	if len(cfg.Server.AdminTokens) != 1 || cfg.Server.DiscoveryAddress != "accugate.local:9091" ||
 		cfg.Server.IdempotencyTTL != 2*time.Minute || g.Rate.Burst != 10 {
 		t.Fatal("P1 settings were not loaded")
 	}
@@ -81,7 +90,7 @@ groups:
 
 func TestConfigInheritance(t *testing.T) {
 	t.Parallel()
-	cfg, err := parse([]byte(validConfig), testEnv)
+	cfg, err := parse([]byte(validConfig), envOnly(testEnv))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +106,7 @@ func TestConfigInheritance(t *testing.T) {
 	if cfg.Groups["batch"].Policies.Default.Counter != metrics.Delta || cfg.Groups["ci"].Policies.Default.ModeFor(metrics.Counter) != metrics.Reject {
 		t.Fatal("counter mode was not inherited or overridden")
 	}
-	if cfg.Groups["batch"].PushToken != sha256.Sum256([]byte("batch-push-token")) {
+	if want := (Tokens{sha256.Sum256([]byte("batch-push-token"))}); !slices.Equal(cfg.Groups["batch"].PushTokens, want) {
 		t.Fatal("wrong push credential digest")
 	}
 }
@@ -124,10 +133,78 @@ func TestInvalidConfig(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := parse([]byte(strings.Replace(validConfig, tt.from, tt.to, 1)), testEnv)
+			_, err := parse([]byte(strings.Replace(validConfig, tt.from, tt.to, 1)), envOnly(testEnv))
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestTokenSetsAndFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("batch.token", "batch-token-current\nbatch-token-previous\n")
+	write("admin.token", "admin-token-0123456")
+	text := `server:
+  scrape_token_env: SCRAPE_TOKENS
+  admin_token_file: ` + filepath.Join(dir, "admin.token") + `
+groups:
+  batch:
+    token_file: batch.token
+`
+	path := filepath.Join(dir, "accugate.yaml")
+	write("accugate.yaml", text)
+	t.Setenv("SCRAPE_TOKENS", "scrape-token-current, scrape-token-previous")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := func(token string) [sha256.Size]byte { return sha256.Sum256([]byte(token)) }
+	if !slices.Equal(cfg.Server.ScrapeTokens, Tokens{digest("scrape-token-current"), digest("scrape-token-previous")}) ||
+		!slices.Equal(cfg.Server.AdminTokens, Tokens{digest("admin-token-0123456")}) ||
+		!slices.Equal(cfg.Groups["batch"].PushTokens, Tokens{digest("batch-token-current"), digest("batch-token-previous")}) {
+		t.Fatalf("token sets = %+v", cfg)
+	}
+	write("batch.token", "batch-token-rotated")
+	rotated, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.Digest == cfg.Digest || !slices.Equal(rotated.Groups["batch"].PushTokens, Tokens{digest("batch-token-rotated")}) {
+		t.Fatal("rotating a token file must change the tokens and the digest")
+	}
+
+	for _, tt := range []struct{ name, content, want string }{
+		{"both sources", "    token_file: batch.token\n    token_env: SCRAPE_TOKENS\n", "only one of token_env and token_file"},
+		{"no source", "    max_series: 1\n", "set token_env or token_file"},
+		{"missing file", "    token_file: missing.token\n", "missing.token"},
+		{"shared with scrape", "    token_env: SCRAPE_TOKENS\n", "reuses a token from scrape credential"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := strings.Replace(text, "    token_file: batch.token\n", tt.content, 1)
+			_, err := parse([]byte(config), secretSource{lookupEnv: os.LookupEnv, readFile: readTokenFile, dir: dir})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+	write("repeat.token", "batch-token-current batch-token-current")
+	write("many.token", strings.Repeat("batch-token-many-0 ", MaxTokens+1))
+	for name, want := range map[string]string{"repeat.token": "repeats a token", "many.token": "1 to 16 tokens"} {
+		config := strings.Replace(text, "batch.token", name, 1)
+		if _, err := parse([]byte(config), secretSource{lookupEnv: os.LookupEnv, readFile: readTokenFile, dir: dir}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error = %v, want %q", name, err, want)
+		}
+	}
+	if _, err := parse([]byte(text), secretSource{lookupEnv: os.LookupEnv, readFile: func(string) ([]byte, error) {
+		return nil, errors.New("permission denied")
+	}, dir: dir}); err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("unreadable file error = %v", err)
 	}
 }

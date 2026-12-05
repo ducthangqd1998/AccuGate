@@ -7,8 +7,8 @@ Pass `--config /path/to/accugate.yaml` to load a configuration file. The default
 | YAML key | Default | Behavior |
 | --- | --- | --- |
 | `server.listen` | `127.0.0.1:9091` | HTTP listen address. The Helm chart sets `:9091` for the container. |
-| `server.scrape_token_env` | Required | Environment variable holding the token for scrapes and discovery. |
-| `server.admin_token_env` | Unset | Environment variable used to authorize group resets. |
+| `server.scrape_token_env` or `server.scrape_token_file` | Required | Environment variable or file holding the tokens for scrapes and discovery. |
+| `server.admin_token_env` or `server.admin_token_file` | Unset | Environment variable or file holding the tokens that authorize group resets and series deletion. |
 | `server.discovery_address` | Unset | Enables HTTP discovery with this scrape target in `host:port` form. |
 | `server.idempotency_ttl` | `0s` | Enables retry keys when positive. |
 | `server.max_idempotency_keys` | `4096` | Maximum number of live retry keys across groups. |
@@ -29,7 +29,9 @@ Pass `--config /path/to/accugate.yaml` to load a configuration file. The default
 
 ## Groups and policies
 
-Each group requires `token_env` pointing to its push credential. Use distinct tokens for each group, the scraper and the optional admin. Each token must be at least 16 characters of `A-Z a-z 0-9 . _ ~ + / -`, optionally followed by `=` padding. Generate production tokens with at least 32 random bytes, for example `openssl rand -hex 32`. Configuration contains variable names. Secret values are loaded from the environment.
+Each group requires `token_env` or `token_file` pointing to its push credential. Use distinct tokens for each group, the scraper and the optional admin. Each token must be at least 16 characters of `A-Z a-z 0-9 . _ ~ + / -`, optionally followed by `=` padding. Generate production tokens with at least 32 random bytes, for example `openssl rand -hex 32`. Configuration contains variable names and file paths; secret values are loaded from the environment or the files.
+
+A credential can hold up to 16 tokens separated by commas, spaces or newlines, and accepts any of them. To rotate a token without failed pushes, add the new token, update the producers, then remove the old token. Token files are read at startup and on every reload; with `--reload-interval`, a changed token file is applied without a change to the configuration file, which suits Kubernetes Secret volumes. A relative `*_token_file` path is resolved against the configuration file's directory. Environment variables are read from the process environment, so changing them requires a restart.
 
 Settings are resolved from `defaults` to group overrides and then to exact metric-name rules.
 
@@ -107,7 +109,7 @@ Because the grouping key labels become target-independent sample labels, configu
 
 Set a positive `server.idempotency_ttl` to enable `Idempotency-Key`. Retry a batch with identical bytes and the same key within its window. A group reset or process restart clears its keys.
 
-Send `SIGHUP` after editing the YAML, or start with `--reload-interval 15s` to reload automatically when the file content changes. Polling compares file contents, so it also detects ConfigMap volume updates. A rejected file is logged once and the previous configuration stays active. Compatible changes preserve live aggregates. Expired series do not count as live data. The service rejects changes that reinterpret live data, remove groups with retained state or reduce quotas below usage. Listener address, `request_timeout`, `server.max_inflight_pushes`, `server.max_concurrent_pushes` and `server.max_concurrent_scrapes` are startup settings. Group `max_inflight_pushes` can be reloaded. To pick up new token values in the process environment, restart with the updated environment.
+Send `SIGHUP` after editing the YAML, or start with `--reload-interval 15s` to reload automatically when the file content changes. Polling compares file contents, so it also detects ConfigMap volume updates. A rejected file is logged once and the previous configuration stays active. Compatible changes preserve live aggregates. Expired series do not count as live data. The service rejects changes that reinterpret live data, remove groups with retained state or reduce quotas below usage. Listener address, `request_timeout`, `server.max_inflight_pushes`, `server.max_concurrent_pushes` and `server.max_concurrent_scrapes` are startup settings. Group `max_inflight_pushes` can be reloaded. Token files are re-read on every reload and polled with the configuration file. To pick up new token values in the process environment, restart with the updated environment.
 
 For HTTP discovery, use the address that Prometheus can reach. Configure authorization for both the discovery request and each scrape. The discovery response sets `__metrics_path__` and `accugate_group`.
 

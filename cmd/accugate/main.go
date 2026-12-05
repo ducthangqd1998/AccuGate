@@ -55,11 +55,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	if *reloadInterval < 0 {
 		return errors.New("reload-interval must not be negative")
 	}
-	data, err := os.ReadFile(*path)
-	if err != nil {
-		return fmt.Errorf("read configuration: %w", err)
-	}
-	cfg, err := config.LoadBytes(data)
+	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
 	}
@@ -86,7 +82,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	done := make(chan error, 1)
 	go func() { done <- httpServer.Serve(listener) }()
 
-	watcher := configWatcher{path: *path, seen: sha256.Sum256(data), handler: handler, logger: logger}
+	watcher := configWatcher{path: *path, seen: cfg.Digest, handler: handler, logger: logger}
 	var poll <-chan time.Time
 	if *reloadInterval > 0 {
 		ticker := time.NewTicker(*reloadInterval)
@@ -112,37 +108,32 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	}
 }
 
-// configWatcher applies configuration file changes. Polling compares content
-// digests, which also detects the atomic symlink swap of a Kubernetes
-// ConfigMap volume, and reports a rejected or unreadable file once per change.
+// configWatcher applies changes to the configuration file and the token
+// files it names. Polling compares content digests, which also detects the
+// atomic symlink swap of a Kubernetes ConfigMap or Secret volume. A rejected
+// configuration is reported once until its error or content changes.
 type configWatcher struct {
-	path    string
-	seen    [sha256.Size]byte
-	readErr bool
-	handler *server.Server
-	logger  *slog.Logger
+	path     string
+	seen     [sha256.Size]byte // digest of the last configuration tried
+	rejected string            // error of the last rejected load
+	handler  *server.Server
+	logger   *slog.Logger
 }
 
 func (c *configWatcher) reload(forced bool) {
-	data, err := os.ReadFile(c.path)
+	next, err := config.Load(c.path)
 	if err != nil {
-		if forced || !c.readErr {
-			c.logger.Warn("configuration reload rejected", "error", fmt.Errorf("read configuration: %w", err))
+		if forced || err.Error() != c.rejected {
+			c.logger.Warn("configuration reload rejected", "error", err)
 		}
-		c.readErr = true
+		c.rejected = err.Error()
 		return
 	}
-	c.readErr = false
-	digest := sha256.Sum256(data)
-	if !forced && digest == c.seen {
+	if !forced && next.Digest == c.seen {
 		return
 	}
-	c.seen = digest
-	next, err := config.LoadBytes(data)
-	if err == nil {
-		err = c.handler.Reload(next)
-	}
-	if err != nil {
+	c.seen, c.rejected = next.Digest, ""
+	if err := c.handler.Reload(next); err != nil {
 		c.logger.Warn("configuration reload rejected", "error", err)
 		return
 	}

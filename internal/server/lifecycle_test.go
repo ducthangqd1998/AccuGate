@@ -22,8 +22,7 @@ func TestP1IdempotencyAndReset(t *testing.T) {
 	cfg := testConfig()
 	cfg.Server.IdempotencyTTL = time.Minute
 	cfg.Server.MaxIdempotencyKeys = 2
-	cfg.Server.AdminEnabled = true
-	cfg.Server.AdminToken = sha256.Sum256([]byte("reset-token"))
+	cfg.Server.AdminTokens = config.Tokens{sha256.Sum256([]byte("reset-token"))}
 	s := New(cfg, slog.New(slog.DiscardHandler))
 	body := "# TYPE jobs_total counter\njobs_total 5\n"
 	push := func(text string) int {
@@ -69,7 +68,7 @@ func TestDiscoveryAndReload(t *testing.T) {
 	next.Server.DiscoveryAddress = cfg.Server.DiscoveryAddress
 	group := next.Groups["a"]
 	group.Policies.Rules = map[string]metrics.Policy{"other": {Gauge: metrics.Max}}
-	group.PushToken = sha256.Sum256([]byte("new-a-token"))
+	group.PushTokens = config.Tokens{sha256.Sum256([]byte("new-a-token"))}
 	next.Groups["a"] = group
 	delete(next.Groups, "b")
 	if w := serve(s, request(http.MethodPost, pushB, "token-b", gauge)); w.Code != http.StatusNoContent {
@@ -128,7 +127,7 @@ func TestReloadRejectsInFlightPushFromOldConfig(t *testing.T) {
 		synctest.Wait()
 		next := testConfig()
 		updated := next.Groups["a"]
-		updated.PushToken = sha256.Sum256([]byte("rotated-token"))
+		updated.PushTokens = config.Tokens{sha256.Sum256([]byte("rotated-token"))}
 		next.Groups["a"] = updated
 		if err := s.Reload(next); err != nil {
 			_ = pipe.Close()

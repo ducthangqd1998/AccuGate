@@ -100,7 +100,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request, name, groupi
 		unauthorized(w)
 		return
 	}
-	if !authorize(w, r, group.PushToken) {
+	if !authorize(w, r, group.PushTokens...) {
 		result = "unauthorized"
 		return
 	}
@@ -214,7 +214,7 @@ func (s *Server) rejectSamples(reason string, count int) {
 
 func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfg.Load()
-	if !authorize(w, r, cfg.Server.ScrapeToken) {
+	if !authorize(w, r, cfg.Server.ScrapeTokens...) {
 		return
 	}
 	name := r.PathValue("group")
@@ -258,7 +258,7 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) selfMetrics(w http.ResponseWriter, r *http.Request) {
-	if authorize(w, r, s.cfg.Load().Server.ScrapeToken) {
+	if authorize(w, r, s.cfg.Load().Server.ScrapeTokens...) {
 		s.telemetry.Handler.ServeHTTP(w, r)
 	}
 }
