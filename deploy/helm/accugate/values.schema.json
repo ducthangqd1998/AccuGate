@@ -12,7 +12,8 @@
     "service",
     "serviceAccount",
     "serviceMonitor",
-    "networkPolicy"
+    "networkPolicy",
+    "memoryLimitRatio"
   ],
   "definitions": {
     "positiveInteger": {
@@ -537,6 +538,11 @@
           }
         }
       }
+    },
+    "memoryLimitRatio": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
     },
     "resources": {
       "type": "object",

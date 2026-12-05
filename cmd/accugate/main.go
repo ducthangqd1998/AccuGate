@@ -43,6 +43,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	path := flags.String("config", "accugate.yaml", "path to the YAML configuration")
 	checkConfig := flags.Bool("check-config", false, "validate configuration and credentials without starting the server")
 	showVersion := flags.Bool("version", false, "print the version and exit")
+	memoryRatio := flags.Float64("memory-limit-ratio", 0.9, "set the Go memory limit to this fraction of the container memory limit (0 disables; GOMEMLIMIT takes precedence)")
 	reloadInterval := flags.Duration("reload-interval", 0, "reload the configuration file when its content changes, checked at this interval (0 disables; SIGHUP always reloads)")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -57,6 +58,9 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	if *reloadInterval < 0 {
 		return errors.New("reload-interval must not be negative")
 	}
+	if *memoryRatio < 0 || *memoryRatio > 1 {
+		return errors.New("memory-limit-ratio must be between 0 and 1")
+	}
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
@@ -64,6 +68,9 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	if *checkConfig {
 		logger.Info("configuration is valid", "groups", len(cfg.Groups))
 		return nil
+	}
+	if err := applyMemoryLimit(os.DirFS("/"), *memoryRatio, os.Getenv("GOMEMLIMIT"), logger); err != nil {
+		return err
 	}
 	handler := server.New(cfg, logger)
 	reload := make(chan os.Signal, 1)

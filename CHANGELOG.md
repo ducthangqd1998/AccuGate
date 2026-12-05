@@ -18,6 +18,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Credentials with up to 16 tokens for rotation, and `*_token_file` options that are re-read on reload.
 - HTTPS with optional client certificate verification (`server.tls`); certificates rotate on reload.
 - `--reload-interval` to apply configuration, token file and certificate changes without a restart; `--version` and `accugate_build_info`.
+- A Go memory limit derived from the container memory limit (`--memory-limit-ratio`).
 - Per-group push admission (`max_inflight_pushes`), usage and limit gauges, and `accugate_group_last_push_timestamp_seconds`.
 - Helm chart options for TLS, mounted token files, a ServiceMonitor, a NetworkPolicy, a ServiceAccount and scheduling.
 - Release workflow publishing binaries, a multi-architecture image and the chart to GHCR.
