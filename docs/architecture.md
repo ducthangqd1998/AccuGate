@@ -13,13 +13,13 @@ flowchart LR
 
 ## Ingest and commit
 
-The HTTP server verifies the group token and admits requests within global concurrency and body limits. The parser validates typed samples and canonicalizes label sets. A single store lock protects group and global quota accounting. Only the families and series touched by the batch are staged. If validation or quota checks fail, none of the staged changes are applied.
+The HTTP server verifies the group token and admits a push in two stages. While the body is read, the push holds a server-wide slot and one of its group's slots, so a slow producer can exhaust only its own group's share. Once the body is in memory, it waits briefly for one of the work slots that bound concurrent parsing and commits. The parser validates typed samples and canonicalizes label sets. Each group has its own lock, so pushes, scrapes and expiry sweeps of different groups do not block each other. Global series, byte and retry-key quotas are reserved under a short separate lock at commit. Only the families and series touched by the batch are staged. If validation or quota checks fail, none of the staged changes are applied.
 
 Counter-enabled groups sum per-run deltas. Gauges support replacement, sum, minimum and maximum in commit order. Classic histogram mode sums counts and values for identical bucket schemas. The quota counts each exported histogram bucket, count and sum.
 
 ## Scrape and lifecycle
 
-Each admitted scrape copies the target group's state under a read lock. Sorting, encoding and writing the response happen after the lock is released. A separate global scrape limit bounds the number of concurrent copies. TTL, when enabled, hides expired series and reclaims their quota during a periodic sweep.
+Each admitted scrape copies the target group's state under that group's read lock. Sorting, encoding and writing the response happen after the lock is released. A separate global scrape limit bounds the number of concurrent copies. TTL, when enabled, hides expired series immediately. A periodic sweep reclaims their quota, visiting only groups where something can have expired, and a push reclaims expired series of the families it touches.
 
 The store and idempotency ledger live in RAM and have process-local lifetimes. Deploy one replica. A rollout recreates the Pod and clears current state. Data already ingested by Prometheus follows its backend retention policy.
 

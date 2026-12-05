@@ -4,7 +4,7 @@ Run with Docker and k6. Build the image once and start a fresh container for eac
 
 ```sh
 docker build -t accugate:dev .
-export BATCH_TOKEN=bench-batch CI_TOKEN=bench-ci SCRAPE_TOKEN=bench-read
+export BATCH_TOKEN=bench-batch-token CI_TOKEN=bench-ci-job-token SCRAPE_TOKEN=bench-read-token
 accugate_container=$(docker run --detach --rm --cpus 2 --memory 512m --memory-swap 512m \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   -p 127.0.0.1::9091 -e BATCH_TOKEN -e CI_TOKEN -e SCRAPE_TOKEN \
@@ -36,3 +36,7 @@ These short runs establish an initial reference. Push p99 was below 20 ms for th
 ## P1 scalar regression check
 
 The P1 binary ran the same mixed case with the original scalar configuration and resource limits. At 500 offered pushes/s it accepted 45,743 samples/s, with push p99 of 4.62 ms, scrape p99 of 83.38 ms and 51.9 MiB peak sampled RSS. There were 11 rejected pushes out of 6,001 and all scrapes returned HTTP 200. This checks the scalar path with optional P1 features disabled. Histogram-heavy deployments still need a representative capacity test.
+
+## Cross-group isolation check
+
+The tables above predate per-group store locks and two-stage push admission; rerun them before relying on the numbers for the current code. A separate in-process check (Go `httptest`, Apple Silicon, no container limits) seeded one group with 40,000 counter series, scraped it continuously from two workers, and pushed 100-sample batches to a second group for three seconds. Across three runs, push p99 to the second group fell from 2.2–2.3 ms with the single store lock to about 0.41 ms with per-group locks, and completed pushes rose from about 17,000 to 22,000, with p50 unchanged at about 110 µs.
