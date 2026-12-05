@@ -85,9 +85,28 @@ type Limits struct {
 	MaxBuckets         int
 }
 
-// ParsePush returns normalized families and the number of parsed samples,
-// including samples rejected during semantic validation. It retains the scalar fast path. Histograms require a second flat
-// parse because the DTO parser folds repeated count and sum lines together.
+// Format is a push body encoding.
+type Format uint8
+
+const (
+	// Text is the Prometheus text format, versions 0.0.4 and 1.0.0.
+	Text Format = iota
+	// Protobuf is length-delimited io.prometheus.client.MetricFamily messages.
+	Protobuf
+)
+
+// Parse returns normalized families and the number of parsed samples,
+// including samples rejected during semantic validation.
+func Parse(body []byte, format Format, limits Limits, policies Policies) ([]Family, int, error) {
+	if format == Protobuf {
+		return parseProtobuf(body, limits, policies)
+	}
+	return ParsePush(body, limits, policies)
+}
+
+// ParsePush parses the text format. It retains the scalar fast path.
+// Histograms require a second flat parse because the DTO parser folds
+// repeated count and sum lines together.
 func ParsePush(body []byte, limits Limits, policies Policies) ([]Family, int, error) {
 	parser := expfmt.NewTextParser(model.LegacyValidation)
 	parsed, err := parser.TextToMetricFamilies(bytes.NewReader(body))
@@ -177,6 +196,9 @@ func normalizeFamily(raw *dto.MetricFamily, limits Limits, policy Policy) (Famil
 func validateMetadata(name, help string, limits Limits) error {
 	if len(name) > limits.MaxNameBytes {
 		return errors.New("name exceeds the byte limit")
+	}
+	if !MetricNameValid(name) {
+		return errors.New("invalid metric name")
 	}
 	if len(help) > limits.MaxHelpBytes || !utf8.ValidString(help) {
 		return errors.New("invalid or oversized HELP")

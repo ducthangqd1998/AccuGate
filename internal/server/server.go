@@ -1,6 +1,7 @@
 package server
 
 import (
+	"compress/gzip"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/ducthangqd1998/AccuGate/internal/metrics"
 	"github.com/ducthangqd1998/AccuGate/internal/store"
 	"github.com/ducthangqd1998/AccuGate/internal/telemetry"
+	"github.com/prometheus/common/expfmt"
 )
 
 type Server struct {
@@ -93,9 +95,10 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Reject malformed requests before they take an admission slot or a rate token.
-	if !supportedInput(r.Header) {
+	format, gzipped, ok := inputFormat(r.Header)
+	if !ok {
 		result = "unsupported_media"
-		http.Error(w, "use Prometheus text 0.0.4 with identity encoding", http.StatusUnsupportedMediaType)
+		http.Error(w, "use Prometheus text (0.0.4 or 1.0.0) or delimited protobuf, with identity or gzip encoding", http.StatusUnsupportedMediaType)
 		return
 	}
 	if r.ContentLength > cfg.Server.MaxRequestBytes {
@@ -128,11 +131,9 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, cfg.Server.MaxRequestBytes)
-	data, err := io.ReadAll(r.Body)
+	data, err := readBody(w, r, cfg.Server.MaxRequestBytes, gzipped)
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if errors.Is(err, errBodyTooLarge) {
 			result = "body_limit"
 			http.Error(w, "push body exceeds the byte limit", http.StatusRequestEntityTooLarge)
 			return
@@ -164,7 +165,7 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-s.workSlots }()
-	batch, count, err := metrics.ParsePush(data, cfg.ParserLimits, group.Policies)
+	batch, count, err := metrics.Parse(data, format, cfg.ParserLimits, group.Policies)
 	s.telemetry.SamplesReceived.Add(float64(count))
 	if err != nil {
 		s.rejectSamples("invalid", count)
@@ -237,20 +238,83 @@ func (s *Server) selfMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func supportedInput(h http.Header) bool {
+// inputFormat accepts the Prometheus text format (versions 0.0.4 and 1.0.0,
+// UTF-8) and length-delimited protobuf, optionally gzip-compressed.
+func inputFormat(h http.Header) (format metrics.Format, gzipped, ok bool) {
 	if len(h.Values("Content-Type")) != 1 || len(h.Values("Content-Encoding")) > 1 {
-		return false
+		return 0, false, false
 	}
-	encoding := h.Get("Content-Encoding")
-	if encoding != "" && !strings.EqualFold(encoding, "identity") {
-		return false
+	switch encoding := h.Get("Content-Encoding"); {
+	case encoding == "" || strings.EqualFold(encoding, "identity"):
+	case strings.EqualFold(encoding, "gzip"):
+		gzipped = true
+	default:
+		return 0, false, false
 	}
 	media, params, err := mime.ParseMediaType(h.Get("Content-Type"))
-	if err != nil || media != "text/plain" || params["version"] != "0.0.4" {
-		return false
+	if err != nil {
+		return 0, false, false
 	}
-	charset, hasCharset := params["charset"]
-	return len(params) == 1 || (len(params) == 2 && hasCharset && strings.EqualFold(charset, "utf-8"))
+	for key, value := range params {
+		switch {
+		case key == "escaping" && validEscaping(value):
+		case media == "text/plain" && key == "version" && (value == "0.0.4" || value == "1.0.0"):
+		case media == "text/plain" && key == "charset" && strings.EqualFold(value, "utf-8"):
+		case media == expfmt.ProtoType && key == "proto" && value == expfmt.ProtoProtocol:
+		case media == expfmt.ProtoType && key == "encoding" && value == "delimited":
+		default:
+			return 0, false, false
+		}
+	}
+	switch {
+	case media == "text/plain":
+		return metrics.Text, gzipped, true
+	case media == expfmt.ProtoType && params["proto"] == expfmt.ProtoProtocol && params["encoding"] == "delimited":
+		return metrics.Protobuf, gzipped, true
+	}
+	return 0, false, false
+}
+
+// validEscaping accepts the name escaping schemes clients announce. Names are
+// validated against the legacy character set regardless.
+func validEscaping(value string) bool {
+	switch value {
+	case "underscores", "dots", "values", "allow-utf-8":
+		return true
+	}
+	return false
+}
+
+var errBodyTooLarge = errors.New("push body exceeds the byte limit")
+
+// readBody reads at most limit bytes. A gzip body is limited both before and
+// after decompression, so a small compressed body cannot expand without bound.
+func readBody(w http.ResponseWriter, r *http.Request, limit int64, gzipped bool) ([]byte, error) {
+	var body io.Reader = http.MaxBytesReader(w, r.Body, limit)
+	if gzipped {
+		zr, err := gzip.NewReader(body)
+		if err != nil {
+			return nil, tooLarge(err)
+		}
+		defer zr.Close()
+		body = io.LimitReader(zr, limit+1)
+	}
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return nil, tooLarge(err)
+	}
+	if int64(len(data)) > limit {
+		return nil, errBodyTooLarge
+	}
+	return data, nil
+}
+
+func tooLarge(err error) error {
+	var maxBytes *http.MaxBytesError
+	if errors.As(err, &maxBytes) {
+		return errBodyTooLarge
+	}
+	return err
 }
 
 func authorize(w http.ResponseWriter, r *http.Request, expected [sha256.Size]byte) bool {

@@ -5,6 +5,10 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	dto "github.com/prometheus/client_model/go"
+	"google.golang.org/protobuf/encoding/protodelim"
+	"google.golang.org/protobuf/proto"
 )
 
 // ParseBatch parses scalar input with a single counter policy.
@@ -91,4 +95,80 @@ func FuzzParseScalarBatch(f *testing.F) {
 			t.Fatalf("failed to parse own exposition: %v", err)
 		}
 	})
+}
+
+func encodeProtobuf(t *testing.T, families ...*dto.MetricFamily) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	// Marshal directly: the expfmt encoder would escape invalid names.
+	for _, family := range families {
+		if _, err := protodelim.MarshalTo(&buf, family); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return buf.Bytes()
+}
+
+func TestParseProtobuf(t *testing.T) {
+	t.Parallel()
+	limits := testLimits
+	limits.MaxBuckets = 4
+	label := func(name, value string) *dto.LabelPair { return &dto.LabelPair{Name: &name, Value: &value} }
+	histogram := &dto.MetricFamily{
+		Name: proto.String("latency_seconds"), Help: proto.String("Latency."), Type: dto.MetricType_HISTOGRAM.Enum(),
+		Metric: []*dto.Metric{{
+			Label: []*dto.LabelPair{label("route", "a")},
+			Histogram: &dto.Histogram{SampleCount: proto.Uint64(3), SampleSum: proto.Float64(1.5),
+				Bucket: []*dto.Bucket{{UpperBound: proto.Float64(0.5), CumulativeCount: proto.Uint64(2)}}},
+		}},
+	}
+	gauge := &dto.MetricFamily{
+		Name: proto.String("queue_depth"), Type: dto.MetricType_GAUGE.Enum(),
+		Metric: []*dto.Metric{{Gauge: &dto.Gauge{Value: proto.Float64(7)}}},
+	}
+	policies := Policies{Default: Policy{HistogramDelta: true}}
+	batch, count, err := Parse(encodeProtobuf(t, histogram, gauge), Protobuf, limits, policies)
+	if err != nil || count != 5 || len(batch) != 2 {
+		t.Fatalf("parse = %d families, count %d, error %v", len(batch), count, err)
+	}
+	var output bytes.Buffer
+	if err := WriteText(&output, batch); err != nil {
+		t.Fatal(err)
+	}
+	want := "# HELP latency_seconds Latency.\n# TYPE latency_seconds histogram\n" +
+		"latency_seconds_bucket{route=\"a\",le=\"0.5\"} 2\nlatency_seconds_bucket{route=\"a\",le=\"+Inf\"} 3\n" +
+		"latency_seconds_sum{route=\"a\"} 1.5\nlatency_seconds_count{route=\"a\"} 3\n" +
+		"# TYPE queue_depth gauge\nqueue_depth 7\n"
+	if output.String() != want {
+		t.Fatalf("exposition = %q, want %q", output.String(), want)
+	}
+
+	for _, tt := range []struct {
+		name   string
+		body   []byte
+		reason string
+	}{
+		{"duplicate family", encodeProtobuf(t, gauge, gauge), "duplicate metric family"},
+		{"garbage", []byte{0x05, 0xff, 0xff}, "invalid Prometheus protobuf"},
+		{"float histogram", encodeProtobuf(t, &dto.MetricFamily{
+			Name: proto.String("h"), Type: dto.MetricType_HISTOGRAM.Enum(),
+			Metric: []*dto.Metric{{Histogram: &dto.Histogram{SampleCountFloat: proto.Float64(1), SampleSum: proto.Float64(1)}}},
+		}), "float histograms"},
+		{"non-cumulative buckets", encodeProtobuf(t, &dto.MetricFamily{
+			Name: proto.String("h"), Type: dto.MetricType_HISTOGRAM.Enum(),
+			Metric: []*dto.Metric{{Histogram: &dto.Histogram{SampleCount: proto.Uint64(1), SampleSum: proto.Float64(1),
+				Bucket: []*dto.Bucket{{UpperBound: proto.Float64(1), CumulativeCount: proto.Uint64(2)}}}}},
+		}), "cumulative"},
+		{"invalid name", encodeProtobuf(t, &dto.MetricFamily{
+			Name: proto.String("bad-name"), Type: dto.MetricType_GAUGE.Enum(),
+			Metric: []*dto.Metric{{Gauge: &dto.Gauge{Value: proto.Float64(1)}}},
+		}), "invalid"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, _, err := Parse(tt.body, Protobuf, limits, policies); err == nil || !strings.Contains(err.Error(), tt.reason) {
+				t.Fatalf("error = %v, want %q", err, tt.reason)
+			}
+		})
+	}
 }
