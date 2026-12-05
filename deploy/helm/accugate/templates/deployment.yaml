@@ -60,6 +60,8 @@ spec:
             - /etc/accugate/config/accugate.yaml
             - -reload-interval
             - {{ .Values.reloadInterval | quote }}
+            - -memory-limit-ratio
+            - {{ .Values.memoryLimitRatio | quote }}
           envFrom:
             - secretRef:
                 name: {{ .Values.existingSecret | quote }}

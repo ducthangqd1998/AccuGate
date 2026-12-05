@@ -74,6 +74,7 @@ Other chart options:
 - `tls.enabled` and `tls.secretName` serve HTTPS from a `kubernetes.io/tls` Secret, such as one issued by cert-manager; renewed certificates are picked up without a restart. `tls.clientAuth` enables client certificate verification against the Secret's `ca.crt`. Otherwise, use a trusted TLS ingress or network boundary for access to the service.
 - `serviceMonitor.enabled` creates a Prometheus Operator ServiceMonitor with one endpoint per group, labeled with `accugate_group`, and one for AccuGate's own metrics, authorized with the scrape token from `existingSecret`.
 - `networkPolicy.enabled` restricts ingress to the peers in `networkPolicy.from`.
+- `memoryLimitRatio` (default `0.9`) sets the Go memory limit relative to `resources.limits.memory`.
 - `serviceAccount`, `podAnnotations`, `podLabels`, `priorityClassName`, `nodeSelector`, `tolerations`, `affinity` and `service` customize the workload.
 
 ## Development

@@ -51,6 +51,11 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
+# The gateway sets its Go memory limit to this fraction of
+# resources.limits.memory, read from the container's cgroup, so garbage
+# collection tightens before the Pod is OOMKilled. 0 disables it.
+memoryLimitRatio: 0.9
+
 resources:
   requests:
     cpu: 100m

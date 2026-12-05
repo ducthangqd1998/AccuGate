@@ -1,6 +1,6 @@
 # Configuration and API
 
-Pass `--config /path/to/accugate.yaml` to load a configuration file. The default is `accugate.yaml` in the working directory. Use `--check-config` with the environment that will run the service to verify syntax, settings and credentials before rollout. `--version` prints the release version, source revision and Go version. The running version is also exported as `accugate_build_info`.
+Pass `--config /path/to/accugate.yaml` to load a configuration file. The default is `accugate.yaml` in the working directory. Use `--check-config` with the environment that will run the service to verify syntax, settings and credentials before rollout. `--memory-limit-ratio` (default `0.9`) sets the Go memory limit to that fraction of the container's cgroup memory limit, so garbage collection tightens before the kernel kills the process; `0` disables it, and an explicit `GOMEMLIMIT` takes precedence. `--version` prints the release version, source revision and Go version. The running version is also exported as `accugate_build_info`.
 
 ## Server and resource limits
 
