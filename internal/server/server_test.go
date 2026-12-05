@@ -78,6 +78,7 @@ func TestPushScrapeAndRestart(t *testing.T) {
 		`accugate_push_requests_total{group="a",result="accepted"} 3`, "accugate_active_series 1",
 		`accugate_group_series{group="a"} 1`, `accugate_group_series{group="b"} 0`,
 		`accugate_group_series_limit{group="a"} 1`, `accugate_group_state_bytes_limit{group="b"} 1024`,
+		`accugate_build_info{goversion="`,
 	} {
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), line) {
 			t.Fatalf("missing self metric %q (status %d)", line, w.Code)

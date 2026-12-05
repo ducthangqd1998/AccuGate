@@ -4,7 +4,11 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o /accugate ./cmd/accugate
+ARG VERSION=dev
+ARG REVISION=unknown
+RUN CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -trimpath \
+    -ldflags="-s -w -X github.com/ducthangqd1998/AccuGate/internal/version.Version=${VERSION} -X github.com/ducthangqd1998/AccuGate/internal/version.Revision=${REVISION}" \
+    -o /accugate ./cmd/accugate
 
 FROM scratch
 COPY --from=build /accugate /accugate

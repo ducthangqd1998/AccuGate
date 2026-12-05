@@ -2,12 +2,14 @@ package telemetry
 
 import (
 	"net/http"
+	"runtime"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/ducthangqd1998/AccuGate/internal/store"
+	"github.com/ducthangqd1998/AccuGate/internal/version"
 )
 
 // Source reports retained state for the usage metrics.
@@ -58,7 +60,11 @@ func New(source Source) *Telemetry {
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "accugate_active_series", Help: "Exported time series currently held in memory.",
 		}, func() float64 { return float64(source.ActiveSeries()) }),
-		usageCollector{source})
+		usageCollector{source},
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "accugate_build_info", Help: "Build identity of the running gateway; the value is always 1.",
+			ConstLabels: prometheus.Labels{"version": version.Version, "revision": version.Commit(), "goversion": runtime.Version()},
+		}, func() float64 { return 1 }))
 	t.Handler = promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: 1})
 	return t
 }
