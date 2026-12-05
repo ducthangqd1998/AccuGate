@@ -101,7 +101,7 @@ func FuzzParseScalarBatch(f *testing.F) {
 	})
 }
 
-func encodeProtobuf(t *testing.T, families ...*dto.MetricFamily) []byte {
+func encodeProtobuf(t testing.TB, families ...*dto.MetricFamily) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	// Marshal directly: the expfmt encoder would escape invalid names.
