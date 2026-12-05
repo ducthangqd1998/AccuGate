@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 	"math/rand/v2"
 	"reflect"
 	"strings"
@@ -165,10 +166,53 @@ func TestNativeAddAndIncrease(t *testing.T) {
 	if got := Increase(lostBucket, a); !reflect.DeepEqual(got, lostBucket) {
 		t.Fatalf("a vanished bucket is a reset; increase = %+v", got.Native)
 	}
-	otherSchema := dist(9, 1, NativeBucket{0, 8})
-	otherSchema.Native.Schema = 2
-	if SameLayout(a, otherSchema) {
-		t.Fatal("different schemas reported mergeable")
+	otherThreshold := dist(9, 1, NativeBucket{0, 8})
+	otherThreshold.Native.ZeroThreshold = 0.5
+	if Mergeable(a, otherThreshold) {
+		t.Fatal("different zero thresholds reported mergeable")
+	}
+}
+
+func TestNativeSchemaReconciliation(t *testing.T) {
+	t.Parallel()
+	native := func(schema int32, count uint64, buckets ...NativeBucket) *Distribution {
+		return &Distribution{Count: count, Native: &Native{Schema: schema, Positive: buckets, Negative: buckets}}
+	}
+	// At schema 1 the base is sqrt(2): bucket 1 is (1, 1.41] and bucket 2 is
+	// (1.41, 2], which together form bucket 1, (1, 2], at schema 0.
+	fine := native(1, 21, NativeBucket{-1, 1}, NativeBucket{0, 2}, NativeBucket{1, 3}, NativeBucket{2, 4}, NativeBucket{3, 5}, NativeBucket{4, 6})
+	want := []NativeBucket{{0, 3}, {1, 7}, {2, 11}}
+	if got := fine.downscaled(0); !reflect.DeepEqual(got.Native.Positive, want) || !reflect.DeepEqual(got.Native.Negative, want) {
+		t.Fatalf("downscaled = %+v", got.Native)
+	}
+	if fine.Native.Schema != 1 || len(fine.Native.Positive) != 6 {
+		t.Fatal("downscaling changed its input")
+	}
+	extreme := downscaleBuckets([]NativeBucket{{math.MinInt32, 1}, {math.MaxInt32, 1}}, 8)
+	if extreme[0].Index >= 0 || extreme[1].Index <= 0 {
+		t.Fatalf("extreme indexes = %+v", extreme)
+	}
+
+	coarse := native(0, 4, NativeBucket{1, 4})
+	if !Mergeable(fine, coarse) {
+		t.Fatal("schemas 1 and 0 must be mergeable")
+	}
+	sum, ok := fine.Add(coarse)
+	if !ok || sum.Native.Schema != 0 || sum.Count != 25 ||
+		!reflect.DeepEqual(sum.Native.Positive, []NativeBucket{{0, 3}, {1, 11}, {2, 11}}) {
+		t.Fatalf("sum = %+v %+v", sum, sum.Native)
+	}
+	// A producer that lowered its schema between two running totals.
+	later := native(0, 30, NativeBucket{0, 4}, NativeBucket{1, 13}, NativeBucket{2, 13})
+	inc := Increase(later, fine)
+	if inc.Count != 9 || inc.Native.Schema != 0 ||
+		!reflect.DeepEqual(inc.Native.Positive, []NativeBucket{{0, 1}, {1, 6}, {2, 2}}) {
+		t.Fatalf("increase across a schema change = %+v %+v", inc, inc.Native)
+	}
+	// A bucket that shrank after reconciliation is a restart.
+	restarted := native(0, 22, NativeBucket{1, 22})
+	if got := Increase(restarted, fine); !reflect.DeepEqual(got, restarted) {
+		t.Fatalf("restart across a schema change = %+v", got.Native)
 	}
 }
 

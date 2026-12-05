@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"errors"
 	"testing"
 
 	"github.com/ducthangqd1998/AccuGate/internal/metrics"
@@ -53,8 +52,14 @@ func TestNativeHistogramModes(t *testing.T) {
 	if after := st.Usage()[1].Bytes; after != before+24 || st.Usage()[1].Series != 1 {
 		t.Fatalf("usage after two new buckets: %d -> %d bytes, %d series", before, after, st.Usage()[1].Series)
 	}
-	if err := st.Apply(t.Context(), "delta", nativePush(t, delta, 3, 1, 0, 1)); !errors.Is(err, ErrConflict) {
-		t.Fatalf("schema change error = %v", err)
+	// A finer schema merges at the stored, coarser schema: bucket 0 at
+	// schema 3 lies within bucket 0 at schema 2.
+	if err := st.Apply(t.Context(), "delta", nativePush(t, delta, 3, 1, 0, 1)); err != nil {
+		t.Fatalf("schema change: %v", err)
+	}
+	got = snapshot(t, st, "delta")[0].Series[0].Hist
+	if got.Count != 6 || got.Native.Schema != 2 || got.Native.Positive[0] != (metrics.NativeBucket{Index: 0, Count: 3}) {
+		t.Fatalf("merged across schemas = %+v %+v", got, got.Native)
 	}
 
 	cumulative := metrics.Policy{Histogram: metrics.Cumulative}
