@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ducthangqd1998/AccuGate/internal/metrics"
+	"github.com/ducthangqd1998/AccuGate/internal/testcert"
 )
 
 const validConfig = `server:
@@ -188,7 +190,7 @@ groups:
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			config := strings.Replace(text, "    token_file: batch.token\n", tt.content, 1)
-			_, err := parse([]byte(config), secretSource{lookupEnv: os.LookupEnv, readFile: readTokenFile, dir: dir})
+			_, err := parse([]byte(config), secretSource{lookupEnv: os.LookupEnv, readFile: readSecretFile, dir: dir})
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error = %v, want %q", err, tt.want)
 			}
@@ -198,7 +200,7 @@ groups:
 	write("many.token", strings.Repeat("batch-token-many-0 ", MaxTokens+1))
 	for name, want := range map[string]string{"repeat.token": "repeats a token", "many.token": "1 to 16 tokens"} {
 		config := strings.Replace(text, "batch.token", name, 1)
-		if _, err := parse([]byte(config), secretSource{lookupEnv: os.LookupEnv, readFile: readTokenFile, dir: dir}); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := parse([]byte(config), secretSource{lookupEnv: os.LookupEnv, readFile: readSecretFile, dir: dir}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: error = %v, want %q", name, err, want)
 		}
 	}
@@ -206,5 +208,49 @@ groups:
 		return nil, errors.New("permission denied")
 	}, dir: dir}); err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("unreadable file error = %v", err)
+	}
+}
+
+func TestTLSConfig(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ca := testcert.NewAuthority(t, "clients")
+	certPEM, keyPEM := ca.Issue(t, "server")
+	testcert.Write(t, dir, "tls.crt", certPEM)
+	testcert.Write(t, dir, "tls.key", keyPEM)
+	testcert.Write(t, dir, "ca.crt", ca.PEM)
+	testcert.Write(t, dir, "empty.crt", []byte("no certificates"))
+	source := secretSource{lookupEnv: testEnv, readFile: readSecretFile, dir: dir}
+	load := func(tlsYAML string) (Config, error) {
+		return parse([]byte(strings.Replace(validConfig, "  request_timeout: 3s\n", "  request_timeout: 3s\n  tls:\n"+tlsYAML, 1)), source)
+	}
+	cfg, err := load("    cert_file: tls.crt\n    key_file: tls.key\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.TLS == nil || cfg.Server.TLS.ClientAuth != tls.NoClientCert || cfg.Server.TLS.ClientCAs != nil {
+		t.Fatalf("server TLS = %+v", cfg.Server.TLS)
+	}
+	cfg, err = load("    cert_file: tls.crt\n    key_file: tls.key\n    client_ca_file: ca.crt\n")
+	if err != nil || cfg.Server.TLS.ClientAuth != tls.RequireAndVerifyClientCert || cfg.Server.TLS.ClientCAs == nil {
+		t.Fatalf("mutual TLS = %+v, %v", cfg.Server.TLS, err)
+	}
+	plain, err := parse([]byte(validConfig), source)
+	if err != nil || plain.Server.TLS != nil || plain.Digest == cfg.Digest {
+		t.Fatalf("plain configuration = %+v, %v", plain.Server.TLS, err)
+	}
+
+	for name, tt := range map[string]struct{ yaml, want string }{
+		"missing key":         {"    cert_file: tls.crt\n", "cert_file and key_file"},
+		"mismatched key":      {"    cert_file: tls.crt\n    key_file: ca.crt\n", "certificate and key"},
+		"unknown client auth": {"    cert_file: tls.crt\n    key_file: tls.key\n    client_auth: always\n", "client_auth must be"},
+		"CA without auth":     {"    cert_file: tls.crt\n    key_file: tls.key\n    client_ca_file: ca.crt\n    client_auth: none\n", "client_ca_file requires"},
+		"auth without CA":     {"    cert_file: tls.crt\n    key_file: tls.key\n    client_auth: require\n", "requires client_ca_file"},
+		"empty CA":            {"    cert_file: tls.crt\n    key_file: tls.key\n    client_ca_file: empty.crt\n", "no PEM certificates"},
+		"missing file":        {"    cert_file: missing.crt\n    key_file: tls.key\n", "missing.crt"},
+	} {
+		if _, err := load(tt.yaml); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: error = %v, want %q", name, err, tt.want)
+		}
 	}
 }
