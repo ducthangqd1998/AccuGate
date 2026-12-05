@@ -72,6 +72,7 @@ type Server struct {
 	MaxConcurrentPushes  int // pushes parsing and committing at once
 	MaxConcurrentScrapes int
 	RequestTimeout       time.Duration
+	AccessLog            bool // log each request except probes
 }
 
 // Group holds one group's credentials, aggregation policies and limits.
@@ -121,6 +122,7 @@ type serverYAML struct {
 	MaxConcurrentPushes  int           `yaml:"max_concurrent_pushes"`
 	MaxConcurrentScrapes int           `yaml:"max_concurrent_scrapes"`
 	RequestTimeout       time.Duration `yaml:"request_timeout"`
+	AccessLog            bool          `yaml:"access_log"`
 }
 
 type tlsYAML struct {
@@ -355,7 +357,7 @@ func parse(data []byte, secrets secretSource) (Config, error) {
 			RequestTimeout:   srv.RequestTimeout,
 			AdminTokens:      adminTokens,
 			DiscoveryAddress: srv.DiscoveryAddress, IdempotencyTTL: srv.IdempotencyTTL,
-			MaxIdempotencyKeys: srv.MaxIdempotencyKeys,
+			MaxIdempotencyKeys: srv.MaxIdempotencyKeys, AccessLog: srv.AccessLog,
 		},
 		GlobalLimits: global,
 		ParserLimits: parserLimits,

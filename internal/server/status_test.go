@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/ducthangqd1998/AccuGate/internal/config"
@@ -63,5 +65,47 @@ func TestStatusAPI(t *testing.T) {
 	w = serve(s, request(http.MethodGet, "/api/v1/groups/b", "read-token", ""))
 	if body := w.Body.String(); body != `{"group":"b","series":0,"max_series":1,"bytes":0,"max_bytes":1024,"metrics":[]}`+"\n" {
 		t.Fatalf("empty group = %s", body)
+	}
+}
+
+func TestAccessLog(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	cfg := testConfig()
+	s := New(cfg, slog.New(slog.NewJSONHandler(&logs, nil)))
+	serve(s, request(http.MethodGet, "/metrics/a", "read-token", ""))
+	if logs.Len() != 0 {
+		t.Fatalf("access log while disabled: %s", logs.String())
+	}
+
+	cfg.Server.AccessLog = true
+	if err := s.Reload(cfg); err != nil {
+		t.Fatal(err)
+	}
+	serve(s, request(http.MethodGet, "/healthz", "", ""))
+	serve(s, request(http.MethodPost, pushA, "token-a", gauge))
+	serve(s, request(http.MethodGet, "/metrics/a", "wrong-token", ""))
+	type accessEntry struct {
+		Msg, Method, Path, Route string
+		Status                   int
+		Bytes                    int64
+	}
+	var entries []accessEntry
+	for line := range strings.Lines(logs.String()) {
+		var entry accessEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, entry)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("access log = %s", logs.String())
+	}
+	if e := entries[0]; e.Msg != "request" || e.Method != http.MethodPost || e.Path != pushA ||
+		e.Route != "POST /api/v1/groups/{group}/push" || e.Status != http.StatusNoContent {
+		t.Fatalf("push entry = %+v", e)
+	}
+	if e := entries[1]; e.Status != http.StatusUnauthorized || e.Bytes == 0 {
+		t.Fatalf("rejected scrape entry = %+v", e)
 	}
 }

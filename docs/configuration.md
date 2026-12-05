@@ -21,6 +21,7 @@ Pass `--config /path/to/accugate.yaml` to load a configuration file. The default
 | `server.max_concurrent_pushes` | `8` | Pushes parsing and committing at once across all groups. A push waits for a slot after its body is read, up to `request_timeout`. |
 | `server.max_concurrent_scrapes` | `2` | Concurrent group scrapes admitted across all groups. |
 | `server.request_timeout` | `10s` | HTTP read and write timeout. |
+| `server.access_log` | `false` | Logs one JSON line per request, except `/healthz` and `/readyz`, with method, path, route, status, response bytes, duration and remote address. It can be toggled by a reload. |
 | `limits.max_series` | `50000` | Global limit on exported series. |
 | `limits.max_state_bytes` | `67108864` | Global limit on logical retained bytes, excluding some Go memory overhead. |
 | `limits.max_groups` | `128` | Maximum configured groups. |
