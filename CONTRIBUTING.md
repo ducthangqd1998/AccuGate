@@ -9,9 +9,12 @@ Run these commands from the repository root with Go 1.27 or newer.
 ```sh
 gofmt -w cmd internal
 go vet ./...
+golangci-lint run ./...
 go test -race ./...
 go build ./cmd/accugate
 ```
+
+CI also runs `golangci-lint` v2.15.0 with [.golangci.yml](.golangci.yml) and `govulncheck`. A `//nolint` directive must name the linter and give a reason.
 
 Changes to metric semantics should include a test for normalization, aggregation or HTTP behavior. The Prometheus integration test runs against a locally installed binary; CI runs it with a pinned release and also fuzzes the parsers.
 
