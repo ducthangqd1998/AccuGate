@@ -97,7 +97,8 @@ func stageFamily(current *family, incoming metrics.Family, now time.Time, added 
 		update.help = current.help
 	}
 
-	// Merging histograms requires one bucket layout per family.
+	// Merging histograms requires one classic layout and zero threshold per
+	// family; native schemas may differ.
 	var layout *metrics.Distribution
 	if incoming.Kind == metrics.Histogram && current.mode != metrics.Latest {
 		layout = incoming.Series[0].Hist
@@ -112,7 +113,7 @@ func stageFamily(current *family, incoming metrics.Family, now time.Time, added 
 	}
 	staged := make(map[string]int, len(incoming.Series))
 	for _, in := range incoming.Series {
-		if layout != nil && !metrics.SameLayout(layout, in.Hist) {
+		if layout != nil && !metrics.Mergeable(layout, in.Hist) {
 			return familyUpdate{}, ErrConflict
 		}
 		var base *record

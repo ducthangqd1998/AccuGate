@@ -8,7 +8,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 
 - Aggregation modes per group and metric: `counter_mode` and `histogram_mode` accept `reject`, `delta`, `latest` and `cumulative`; `gauge_mode` accepts `latest`, `sum`, `min` and `max`. `cumulative` turns running totals from many producers into one total, with reset detection per source.
 - Summaries (`summary_mode: latest`) and untyped metrics (`untyped_mode`).
-- Native histograms through protobuf, merged in `delta` mode and exposed to Prometheus over protobuf scrapes.
+- Native histograms through protobuf, merged in `delta` and `cumulative` modes across schema changes, and exposed to Prometheus over protobuf scrapes.
 - Push bodies in delimited protobuf, text format 1.0.0 and gzip.
 - Pushgateway-compatible routes under `/pushgateway/{group}/metrics/job/...` for existing client libraries, with grouping keys, `push_time_seconds` and `DELETE`.
 - `DELETE /api/v1/groups/{group}/series?label=value` to drop finished jobs' series.
