@@ -1,6 +1,6 @@
 # AccuGate
 
-AccuGate is an in-memory Prometheus metrics gateway for short-lived jobs such as Kubernetes CronJobs and CI pipelines. It accumulates explicit counter deltas, aggregates gauges and classic histograms, and exposes a scrape endpoint per group. Each accepted push commits as one batch.
+AccuGate is an in-memory Prometheus metrics gateway for short-lived jobs such as Kubernetes CronJobs and CI pipelines. Unlike the Pushgateway, it aggregates what producers push: counters and histograms, classic or native, as deltas, latest values or running totals per source; gauges as latest, sum, minimum or maximum; plus summaries and untyped metrics. It exposes a scrape endpoint per group, accepts Pushgateway client libraries, and commits each accepted push as one batch.
 
 ## Quick start
 
