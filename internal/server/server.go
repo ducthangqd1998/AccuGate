@@ -27,15 +27,17 @@ type Server struct {
 	logger      *slog.Logger
 	mux         *http.ServeMux
 	ready       atomic.Bool
-	pushSlots   chan struct{}
+	pushSlots   chan struct{} // admitted pushes, held while the body is read
+	workSlots   chan struct{} // pushes parsing and committing
 	scrapeSlots chan struct{}
 }
 
 func New(cfg config.Config, logger *slog.Logger) *Server {
 	st := store.New(cfg.GlobalLimits, groupLimits(cfg))
 	s := &Server{
-		store: st, telemetry: telemetry.New(st.ActiveSeries), logger: logger,
-		mux: http.NewServeMux(), pushSlots: make(chan struct{}, cfg.Server.MaxConcurrentPushes),
+		store: st, telemetry: telemetry.New(st), logger: logger, mux: http.NewServeMux(),
+		pushSlots:   make(chan struct{}, cfg.Server.MaxInflightPushes),
+		workSlots:   make(chan struct{}, cfg.Server.MaxConcurrentPushes),
 		scrapeSlots: make(chan struct{}, cfg.Server.MaxConcurrentScrapes),
 	}
 	s.cfg.Store(makeRuntime(cfg, nil))
@@ -68,40 +70,29 @@ func (s *Server) readiness(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	result := "invalid"
+	result, groupLabel := "invalid", ""
 	defer func() {
-		s.telemetry.PushRequests.WithLabelValues(result).Inc()
+		s.telemetry.PushRequests.WithLabelValues(groupLabel, result).Inc()
 		s.telemetry.PushDuration.Observe(time.Since(start).Seconds())
 	}()
 
 	cfg := s.cfg.Load()
 	name := r.PathValue("group")
 	group, ok := cfg.Groups[name]
-	if !ok {
+	if ok {
+		// Only configured names become label values.
+		groupLabel = name
+	} else {
+		// Answer like a credential mismatch so callers cannot probe group names.
 		result = "unknown_group"
-		http.NotFound(w, r)
+		unauthorized(w)
 		return
 	}
 	if !authorize(w, r, group.PushToken) {
 		result = "unauthorized"
 		return
 	}
-	if !s.ready.Load() || !acquire(s.pushSlots) {
-		result = "overloaded"
-		http.Error(w, "push unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	s.telemetry.InflightPushes.Inc()
-	defer func() {
-		s.telemetry.InflightPushes.Dec()
-		<-s.pushSlots
-	}()
-	if limiter := cfg.rates[name]; limiter != nil && !limiter.allow() {
-		result = "rate_limit"
-		http.Error(w, "group push rate limit exceeded", http.StatusTooManyRequests)
-		return
-	}
-
+	// Reject malformed requests before they take an admission slot or a rate token.
 	if !supportedInput(r.Header) {
 		result = "unsupported_media"
 		http.Error(w, "use Prometheus text 0.0.4 with identity encoding", http.StatusUnsupportedMediaType)
@@ -112,6 +103,31 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "push body exceeds the byte limit", http.StatusRequestEntityTooLarge)
 		return
 	}
+	// Admission happens in two stages. A push first takes a server slot and
+	// one of its group's slots while its body is read, so a slow producer can
+	// exhaust only its own group's share. It takes a work slot for parsing and
+	// committing only once the body is in memory.
+	if !s.ready.Load() || !acquire(s.pushSlots) {
+		result = "overloaded"
+		http.Error(w, "push unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer func() { <-s.pushSlots }()
+	admission := cfg.admission[name]
+	if !admission.acquire(group.MaxInflightPushes) {
+		result = "group_overloaded"
+		http.Error(w, "group push admission is full", http.StatusServiceUnavailable)
+		return
+	}
+	defer admission.release()
+	s.telemetry.InflightPushes.Inc()
+	defer s.telemetry.InflightPushes.Dec()
+	if limiter := cfg.rates[name]; limiter != nil && !limiter.allow() {
+		result = "rate_limit"
+		http.Error(w, "group push rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, cfg.Server.MaxRequestBytes)
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -142,6 +158,12 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !s.acquireWork(r, start.Add(cfg.Server.RequestTimeout)) {
+		result = "overloaded"
+		http.Error(w, "push processing is busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer func() { <-s.workSlots }()
 	batch, count, err := metrics.ParsePush(data, cfg.ParserLimits, group.Policies)
 	s.telemetry.SamplesReceived.Add(float64(count))
 	if err != nil {
@@ -188,10 +210,14 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 		<-s.scrapeSlots
 	}()
 	s.generation.RLock()
-	if s.cfg.Load() != cfg {
-		s.generation.RUnlock()
-		http.Error(w, errConfigChanged.Error(), http.StatusServiceUnavailable)
-		return
+	// A reload may have finished after the checks above. Re-check the group
+	// against the current configuration instead of failing the scrape.
+	if current := s.cfg.Load(); current != cfg {
+		if _, ok := current.Groups[name]; !ok {
+			s.generation.RUnlock()
+			http.NotFound(w, r)
+			return
+		}
 	}
 	snapshot, err := s.store.Snapshot(name)
 	s.generation.RUnlock()
@@ -238,9 +264,31 @@ func authorize(w http.ResponseWriter, r *http.Request, expected [sha256.Size]byt
 			}
 		}
 	}
+	unauthorized(w)
+	return false
+}
+
+func unauthorized(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", "Bearer")
 	http.Error(w, "valid bearer token required", http.StatusUnauthorized)
-	return false
+}
+
+// acquireWork waits for a work slot until the request ends or the deadline
+// passes. The wait is bounded because every waiter holds an admission slot.
+func (s *Server) acquireWork(r *http.Request, deadline time.Time) bool {
+	if acquire(s.workSlots) {
+		return true
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case s.workSlots <- struct{}{}:
+		return true
+	case <-r.Context().Done():
+		return false
+	case <-timer.C:
+		return false
+	}
 }
 
 func acquire(slots chan struct{}) bool {
