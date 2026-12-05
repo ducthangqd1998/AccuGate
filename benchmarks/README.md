@@ -18,9 +18,22 @@ docker stop "$accugate_container"
 
 Each push contains 100 counter samples with a `team` label and a numeric `slot` label. `MODE=hot` updates the same 100 series. `MODE=cardinality` cycles through batches with up to 40,000 series in the pushed and scraped group. `MODE=mixed` seeds 40,000 series in a separate scrape group and pushes the same 100 hot series throughout the run. Change `BATCHES` to change the cardinality of the large group. One k6 worker requests a group scrape and process metrics, then waits one second.
 
-## Initial measurements
+## Current measurements
 
-Measured on Linux amd64 with an Intel Core i7-9700 host, Go 1.27.4 and k6 2.2.0. The gateway ran in a container limited to 2 vCPU and 512 MiB with swap disabled. Each row is one 12-second case with an independently started container.
+Measured on 2026-12-05 at commit `571fee2`, with per-group locks, two-stage push admission and the default group `max_inflight_pushes` of 4. The host was an Apple M1 Pro running Docker Desktop with k6 1.7.1, and the gateway ran as a native `linux/arm64` container limited to 2 vCPU and 512 MiB with swap disabled. Each row is one 12-second case with an independently started container.
+
+| Case | Offered pushes/s | Accepted samples/s | Push p99 | Scrape p99 | Peak sampled RSS | Rejected pushes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hot | 500 | 49,594 | 6.01 ms | 10.46 ms | 17.7 MiB | 0 / 5,990 |
+| Cardinality | 500 | 47,460 | 7.76 ms | 72.70 ms | 56.0 MiB | 3 / 6,001 |
+| Mixed | 250 | 23,001 | 6.09 ms | 71.90 ms | 70.9 MiB | 0 / 3,001 |
+| Mixed | 500 | 46,299 | 5.45 ms | 57.82 ms | 57.0 MiB | 0 / 6,001 |
+
+All group scrapes returned HTTP 200. Push p99 stayed below 8 ms. Scrapes of the 40,000-series groups were faster than in the earlier runs below, and rejections during the cardinality and mixed cases fell from 26 and 4 to 3 and 0. Docker Desktop runs containers in a virtual machine and the host differs from the earlier one, so compare the two tables for direction rather than exact ratios. The higher hot-case latencies include that virtualization overhead.
+
+## Earlier measurements
+
+These runs predate per-group store locks and two-stage push admission. They were measured on Linux amd64 with an Intel Core i7-9700 host, Go 1.27.4 and k6 2.2.0. The gateway ran in a container limited to 2 vCPU and 512 MiB with swap disabled. Each row is one 12-second case with an independently started container.
 
 | Case | Offered pushes/s | Accepted samples/s | Push p99 | Scrape p99 | Peak sampled RSS | Rejected pushes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -39,4 +52,4 @@ The P1 binary ran the same mixed case with the original scalar configuration and
 
 ## Cross-group isolation check
 
-The tables above predate per-group store locks and two-stage push admission; rerun them before relying on the numbers for the current code. A separate in-process check (Go `httptest`, Apple Silicon, no container limits) seeded one group with 40,000 counter series, scraped it continuously from two workers, and pushed 100-sample batches to a second group for three seconds. Across three runs, push p99 to the second group fell from 2.2–2.3 ms with the single store lock to about 0.41 ms with per-group locks, and completed pushes rose from about 17,000 to 22,000, with p50 unchanged at about 110 µs.
+A separate in-process check (Go `httptest`, Apple Silicon, no container limits) seeded one group with 40,000 counter series, scraped it continuously from two workers, and pushed 100-sample batches to a second group for three seconds. Across three runs, push p99 to the second group fell from 2.2–2.3 ms with the single store lock to about 0.41 ms with per-group locks, and completed pushes rose from about 17,000 to 22,000, with p50 unchanged at about 110 µs.
