@@ -12,6 +12,18 @@ import (
 	"time"
 )
 
+func TestVersionFlag(t *testing.T) {
+	var out bytes.Buffer
+	flagsOutput = &out
+	t.Cleanup(func() { flagsOutput = nil })
+	if err := run(t.Context(), []string{"--version"}, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasPrefix(got, "accugate dev (revision ") {
+		t.Fatalf("version output = %q", got)
+	}
+}
+
 func TestCheckConfig(t *testing.T) {
 	t.Setenv("ACCUGATE_TEST_SCRAPE_TOKEN", "check-read-token")
 	t.Setenv("ACCUGATE_TEST_PUSH_TOKEN", "check-push-token")

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/ducthangqd1998/AccuGate/internal/config"
 	"github.com/ducthangqd1998/AccuGate/internal/server"
+	"github.com/ducthangqd1998/AccuGate/internal/version"
 )
 
 func main() {
@@ -28,16 +30,27 @@ func main() {
 	}
 }
 
+// flagsOutput redirects usage and --version output in tests.
+var flagsOutput io.Writer
+
 func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	flags := flag.NewFlagSet("accugate", flag.ContinueOnError)
+	if flagsOutput != nil {
+		flags.SetOutput(flagsOutput)
+	}
 	path := flags.String("config", "accugate.yaml", "path to the YAML configuration")
 	checkConfig := flags.Bool("check-config", false, "validate configuration and credentials without starting the server")
+	showVersion := flags.Bool("version", false, "print the version and exit")
 	reloadInterval := flags.Duration("reload-interval", 0, "reload the configuration file when its content changes, checked at this interval (0 disables; SIGHUP always reloads)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() > 0 {
 		return errors.New("unexpected positional arguments")
+	}
+	if *showVersion {
+		_, err := fmt.Fprintln(flags.Output(), version.String())
+		return err
 	}
 	if *reloadInterval < 0 {
 		return errors.New("reload-interval must not be negative")
@@ -68,7 +81,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	logger.Info("listening", "address", listener.Addr(), "groups", len(cfg.Groups))
+	logger.Info("listening", "address", listener.Addr(), "groups", len(cfg.Groups), "version", version.Version)
 
 	done := make(chan error, 1)
 	go func() { done <- httpServer.Serve(listener) }()
