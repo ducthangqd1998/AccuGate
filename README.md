@@ -65,7 +65,16 @@ helm lint deploy/helm/accugate
 helm template accugate deploy/helm/accugate
 ```
 
-Set `image.repository` and `image.tag` to an image available to your nodes. Use a release name starting with a lowercase letter and containing only lowercase letters, digits and hyphens. Set `existingSecret` to a Secret in the release namespace containing the environment variables named in the chart configuration. With empty `config.groups`, the chart creates a default group and expects `BATCH_TOKEN` and `SCRAPE_TOKEN`. Custom groups replace the default group. Use a trusted TLS ingress or network boundary for access to the ClusterIP service. The gateway checks the mounted configuration every `reloadInterval` (default `15s`) and applies compatible changes in place, after the kubelet has synced the ConfigMap. Changing `request_timeout`, the concurrency limits or the image rolls the one-replica Deployment, which recreates the Pod and starts with an empty store. A Secret change needs a manual `kubectl rollout restart`.
+Set `image.repository` and `image.tag` to an image available to your nodes. Use a release name starting with a lowercase letter and containing only lowercase letters, digits and hyphens. Set `existingSecret` to a Secret in the release namespace containing the environment variables named in the chart configuration. With empty `config.groups`, the chart creates a default group and expects `BATCH_TOKEN` and `SCRAPE_TOKEN`. Custom groups replace the default group.
+
+The gateway checks the mounted configuration every `reloadInterval` (default `15s`) and applies compatible changes in place, after the kubelet has synced the ConfigMap. Changing `request_timeout`, the concurrency limits, TLS enablement or the image rolls the one-replica Deployment, which recreates the Pod and starts with an empty store. Tokens read from environment variables change only on a restart. To rotate tokens in place, set `existingSecretMountPath: /etc/accugate/secrets` and use `token_file: /etc/accugate/secrets/<key>` in the configuration.
+
+Other chart options:
+
+- `tls.enabled` and `tls.secretName` serve HTTPS from a `kubernetes.io/tls` Secret, such as one issued by cert-manager; renewed certificates are picked up without a restart. `tls.clientAuth` enables client certificate verification against the Secret's `ca.crt`. Otherwise, use a trusted TLS ingress or network boundary for access to the service.
+- `serviceMonitor.enabled` creates a Prometheus Operator ServiceMonitor with one endpoint per group, labeled with `accugate_group`, and one for AccuGate's own metrics, authorized with the scrape token from `existingSecret`.
+- `networkPolicy.enabled` restricts ingress to the peers in `networkPolicy.from`.
+- `serviceAccount`, `podAnnotations`, `podLabels`, `priorityClassName`, `nodeSelector`, `tolerations`, `affinity` and `service` customize the workload.
 
 ## Development
 
