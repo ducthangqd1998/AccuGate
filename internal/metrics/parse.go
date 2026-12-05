@@ -13,7 +13,6 @@ import (
 
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
-	"github.com/prometheus/common/model"
 )
 
 // ContentType is the text exposition format AccuGate serves.
@@ -27,6 +26,9 @@ type Limits struct {
 	MaxNameBytes       int
 	MaxHelpBytes       int
 	MaxBuckets         int
+	// UTF8Names accepts any UTF-8 metric and label names, as Prometheus 3
+	// does, instead of the legacy character set.
+	UTF8Names bool
 }
 
 // Format is a push body encoding.
@@ -54,7 +56,7 @@ func Parse(body []byte, format Format, limits Limits, policies Policies, groupin
 // flat pass because the DTO parser folds repeated count and sum lines together
 // and truncates fractional counts.
 func parseText(body []byte, limits Limits, policies Policies, grouping []Label) ([]Family, int, error) {
-	parser := expfmt.NewTextParser(model.LegacyValidation)
+	parser := expfmt.NewTextParser(limits.scheme())
 	parsed, err := parser.TextToMetricFamilies(bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, fmt.Errorf("invalid Prometheus text: %w", err)
@@ -190,7 +192,7 @@ func validateMetadata(name, help string, limits Limits) error {
 	if len(name) > limits.MaxNameBytes {
 		return errors.New("name exceeds the byte limit")
 	}
-	if !MetricNameValid(name) {
+	if !limits.MetricNameValid(name) {
 		return errors.New("invalid metric name")
 	}
 	if len(help) > limits.MaxHelpBytes || !utf8.ValidString(help) {
@@ -274,7 +276,7 @@ func normalizeLabels(rawLabels []*dto.LabelPair, limits Limits, dropLabels []str
 	dropped := false
 	for _, raw := range rawLabels {
 		name, value := raw.GetName(), raw.GetValue()
-		if len(name) > limits.MaxNameBytes || !LabelNameValid(name) {
+		if len(name) > limits.MaxNameBytes || !limits.LabelNameValid(name) {
 			return Series{}, errors.New("invalid or oversized label name")
 		}
 		if len(value) > limits.MaxLabelValueBytes || !utf8.ValidString(value) {

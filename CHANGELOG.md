@@ -10,6 +10,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Summaries (`summary_mode: latest`) and untyped metrics (`untyped_mode`).
 - Native histograms through protobuf, merged in `delta` and `cumulative` modes across schema changes, and exposed to Prometheus over protobuf scrapes.
 - Push bodies in delimited protobuf, text format 1.0.0 and gzip.
+- UTF-8 metric and label names with `limits.name_validation: utf8`, escaped for scrapers that do not ask for UTF-8.
 - Pushgateway-compatible routes under `/pushgateway/{group}/metrics/job/...` for existing client libraries, with grouping keys, `push_time_seconds` and `DELETE`.
 - `DELETE /api/v1/groups/{group}/series?label=value` to drop finished jobs' series.
 - Basic authentication with the token as password, for clients that only support it.

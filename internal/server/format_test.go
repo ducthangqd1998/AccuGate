@@ -117,7 +117,7 @@ func TestNativeHistogramScrapeNegotiation(t *testing.T) {
 	r := request(http.MethodGet, "/metrics/a", "read-token", "")
 	r.Header.Set("Accept", "application/vnd.google.protobuf;proto=io.prometheus.client.MetricFamily;encoding=delimited;q=0.6,text/plain;version=0.0.4;q=0.3")
 	w := serve(s, r)
-	if w.Header().Get("Content-Type") != metrics.ProtobufContentType {
+	if !strings.HasPrefix(w.Header().Get("Content-Type"), metrics.ProtobufContentType) {
 		t.Fatalf("content type = %q", w.Header().Get("Content-Type"))
 	}
 	decoded := &dto.MetricFamily{}
@@ -129,7 +129,7 @@ func TestNativeHistogramScrapeNegotiation(t *testing.T) {
 		t.Fatalf("merged native histogram = %v", h)
 	}
 	text := serve(s, request(http.MethodGet, "/metrics/a", "read-token", ""))
-	if text.Header().Get("Content-Type") != metrics.ContentType || !strings.Contains(text.Body.String(), "rpc_seconds_count 4\n") {
+	if !strings.HasPrefix(text.Header().Get("Content-Type"), metrics.ContentType) || !strings.Contains(text.Body.String(), "rpc_seconds_count 4\n") {
 		t.Fatalf("text scrape = %q %q", text.Header().Get("Content-Type"), text.Body.String())
 	}
 }

@@ -58,7 +58,7 @@ func groupingKey(path string, limits metrics.Limits) ([]metrics.Label, error) {
 		if i == 0 && name != "job" {
 			return nil, errors.New("grouping key must start with job")
 		}
-		if !metrics.LabelNameValid(name) || len(name) > limits.MaxNameBytes ||
+		if !limits.LabelNameValid(name) || len(name) > limits.MaxNameBytes ||
 			len(value) > limits.MaxLabelValueBytes || !utf8.ValidString(value) {
 			return nil, fmt.Errorf("invalid grouping label %q", name)
 		}
@@ -129,7 +129,7 @@ func (s *Server) deleteMatching(w http.ResponseWriter, r *http.Request) {
 	matchers := make([]metrics.Label, 0, len(query))
 	for labelName, values := range query {
 		value := values[0]
-		if len(values) != 1 || !metrics.LabelNameValid(labelName) || len(labelName) > cfg.ParserLimits.MaxNameBytes ||
+		if len(values) != 1 || !cfg.ParserLimits.LabelNameValid(labelName) || len(labelName) > cfg.ParserLimits.MaxNameBytes ||
 			len(value) > cfg.ParserLimits.MaxLabelValueBytes || !utf8.ValidString(value) {
 			http.Error(w, fmt.Sprintf("invalid matcher for label %q", labelName), http.StatusBadRequest)
 			return

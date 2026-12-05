@@ -128,14 +128,15 @@ type tlsYAML struct {
 }
 
 type limitsYAML struct {
-	MaxSeries           int   `yaml:"max_series"`
-	MaxStateBytes       int64 `yaml:"max_state_bytes"`
-	MaxGroups           int   `yaml:"max_groups"`
-	MaxLabelsPerSeries  int   `yaml:"max_labels_per_series"`
-	MaxLabelValueBytes  int   `yaml:"max_label_value_bytes"`
-	MaxNameBytes        int   `yaml:"max_name_bytes"`
-	MaxHelpBytes        int   `yaml:"max_help_bytes"`
-	MaxHistogramBuckets int   `yaml:"max_histogram_buckets"`
+	MaxSeries           int    `yaml:"max_series"`
+	MaxStateBytes       int64  `yaml:"max_state_bytes"`
+	MaxGroups           int    `yaml:"max_groups"`
+	MaxLabelsPerSeries  int    `yaml:"max_labels_per_series"`
+	MaxLabelValueBytes  int    `yaml:"max_label_value_bytes"`
+	MaxNameBytes        int    `yaml:"max_name_bytes"`
+	MaxHelpBytes        int    `yaml:"max_help_bytes"`
+	MaxHistogramBuckets int    `yaml:"max_histogram_buckets"`
+	NameValidation      string `yaml:"name_validation"`
 }
 
 type policyYAML struct {
@@ -266,12 +267,24 @@ func parse(data []byte, secrets secretSource) (Config, error) {
 			return Config{}, fmt.Errorf("server.tls: %w", err)
 		}
 	}
+	parserLimits := metrics.Limits{
+		MaxSamples: srv.MaxSamplesPerPush, MaxLabelsPerSeries: lim.MaxLabelsPerSeries,
+		MaxLabelValueBytes: lim.MaxLabelValueBytes, MaxNameBytes: lim.MaxNameBytes, MaxHelpBytes: lim.MaxHelpBytes,
+		MaxBuckets: lim.MaxHistogramBuckets,
+	}
+	switch lim.NameValidation {
+	case "", "legacy":
+	case "utf8":
+		parserLimits.UTF8Names = true
+	default:
+		return Config{}, errors.New("limits.name_validation must be legacy or utf8")
+	}
 	global := store.Limits{MaxSeries: lim.MaxSeries, MaxBytes: lim.MaxStateBytes}
 	base := Group{Limits: store.Limits{
 		MaxSeries: min(defaultMaxSeries, global.MaxSeries),
 		MaxBytes:  min(defaultMaxStateBytes, global.MaxBytes),
 	}, MaxInflightPushes: min(defaultMaxInflight, srv.MaxInflightPushes)}
-	defaults, err := resolvePolicy(base, raw.Defaults, global, srv.MaxInflightPushes)
+	defaults, err := resolvePolicy(base, raw.Defaults, global, srv.MaxInflightPushes, parserLimits)
 	if err != nil {
 		return Config{}, fmt.Errorf("group defaults: %w", err)
 	}
@@ -283,7 +296,7 @@ func parse(data []byte, secrets secretSource) (Config, error) {
 		if !groupNamePattern.MatchString(name) {
 			return Config{}, fmt.Errorf("invalid group name %q", name)
 		}
-		group, err := resolvePolicy(defaults, overrides.policyYAML, global, srv.MaxInflightPushes)
+		group, err := resolvePolicy(defaults, overrides.policyYAML, global, srv.MaxInflightPushes, parserLimits)
 		if err != nil {
 			return Config{}, fmt.Errorf("group %q: %w", name, err)
 		}
@@ -296,10 +309,10 @@ func parse(data []byte, secrets secretSource) (Config, error) {
 			group.Policies.Rules = make(map[string]metrics.Policy, len(overrides.Rules))
 		}
 		for metricName, rule := range overrides.Rules {
-			if !metrics.MetricNameValid(metricName) || len(metricName) > lim.MaxNameBytes {
+			if !parserLimits.MetricNameValid(metricName) || len(metricName) > lim.MaxNameBytes {
 				return Config{}, fmt.Errorf("group %q: invalid exact metric rule %q", name, metricName)
 			}
-			policy, err := resolveAggregation(group.Policies.Default, rule)
+			policy, err := resolveAggregation(group.Policies.Default, rule, parserLimits)
 			if err != nil {
 				return Config{}, fmt.Errorf("group %q metric %q: %w", name, metricName, err)
 			}
@@ -322,17 +335,13 @@ func parse(data []byte, secrets secretSource) (Config, error) {
 			MaxIdempotencyKeys: srv.MaxIdempotencyKeys,
 		},
 		GlobalLimits: global,
-		ParserLimits: metrics.Limits{
-			MaxSamples: srv.MaxSamplesPerPush, MaxLabelsPerSeries: lim.MaxLabelsPerSeries,
-			MaxLabelValueBytes: lim.MaxLabelValueBytes, MaxNameBytes: lim.MaxNameBytes, MaxHelpBytes: lim.MaxHelpBytes,
-			MaxBuckets: lim.MaxHistogramBuckets,
-		},
-		Groups: groups,
-		Digest: [sha256.Size]byte(digest.Sum(nil)),
+		ParserLimits: parserLimits,
+		Groups:       groups,
+		Digest:       [sha256.Size]byte(digest.Sum(nil)),
 	}, nil
 }
 
-func resolvePolicy(base Group, overrides policyYAML, global store.Limits, maxInflight int) (Group, error) {
+func resolvePolicy(base Group, overrides policyYAML, global store.Limits, maxInflight int, names metrics.Limits) (Group, error) {
 	if overrides.MaxInflightPushes != nil {
 		base.MaxInflightPushes = *overrides.MaxInflightPushes
 	}
@@ -349,12 +358,14 @@ func resolvePolicy(base Group, overrides policyYAML, global store.Limits, maxInf
 		base.Limits.MaxBytes <= 0 || base.Limits.MaxBytes > global.MaxBytes {
 		return Group{}, errors.New("series and byte limits must be positive and within the global limits")
 	}
-	policy, err := resolveAggregation(base.Policies.Default, overrides.aggregationYAML)
+	policy, err := resolveAggregation(base.Policies.Default, overrides.aggregationYAML, names)
 	base.Policies.Default = policy
 	return base, err
 }
 
-func resolveAggregation(base metrics.Policy, overrides aggregationYAML) (metrics.Policy, error) {
+// resolveAggregation applies overrides to base. names validates drop_labels
+// entries under the configured name scheme.
+func resolveAggregation(base metrics.Policy, overrides aggregationYAML, names metrics.Limits) (metrics.Policy, error) {
 	for _, field := range []struct {
 		value   *string
 		target  *metrics.Mode
@@ -386,7 +397,7 @@ func resolveAggregation(base metrics.Policy, overrides aggregationYAML) (metrics
 		base.DropLabels = slices.Clone(*overrides.DropLabels)
 		slices.Sort(base.DropLabels)
 		for i, label := range base.DropLabels {
-			if !metrics.LabelNameValid(label) || label == "le" || (i > 0 && base.DropLabels[i-1] == label) {
+			if !names.LabelNameValid(label) || label == "le" || (i > 0 && base.DropLabels[i-1] == label) {
 				return metrics.Policy{}, fmt.Errorf("invalid or duplicate drop_labels entry %q", label)
 			}
 		}
