@@ -41,6 +41,8 @@ Settings are resolved from `defaults` to group overrides and then to exact metri
 | `counter_mode` | `reject` | How pushed counters combine: `delta`, `latest`, `cumulative` or `reject`. See [aggregation modes](#aggregation-modes). |
 | `histogram_mode` | `reject` | How pushed histograms combine: `delta`, `latest`, `cumulative` or `reject`. Merging modes require matching bucket boundaries within a family. |
 | `gauge_mode` | `latest` | Choose `latest`, `sum`, `min` or `max`. |
+| `summary_mode` | `reject` | Set `latest` to accept summaries; each push replaces the series. Quantiles cannot be merged. |
+| `untyped_mode` | `reject` | Set `latest`, `sum`, `min` or `max` to accept samples without a `TYPE`, exposed as untyped. |
 | `ttl` | `0s` | Drop inactive series after this interval. Zero disables expiry. |
 | `drop_labels` | `[]` | Strip these labels before series identification. A resulting duplicate rejects the batch. |
 
@@ -70,7 +72,7 @@ Supply `Authorization: Bearer <token>` for push, scrape, discovery and reset req
 | `POST /api/v1/admin/groups/{group}/reset` | Admin token | `204` after removing the group's metrics and retry keys when enabled. |
 | `GET /healthz`, `GET /readyz` | Public probes | `200` when the corresponding probe passes. |
 
-Push request bodies use the Prometheus text format (`Content-Type: text/plain; version=0.0.4` or `version=1.0.0`, UTF-8) or length-delimited protobuf (`application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=delimited`), the default of the Go client's push package. Bodies can be sent with `Content-Encoding: gzip`; `server.max_request_bytes` limits both the compressed and the decompressed size. Metric and label names must use the legacy character set. Provide an explicit `TYPE` for each family. Sample timestamps are unsupported. Submit counter increments and include the `+Inf` bucket, `_sum` and `_count` in each histogram batch.
+Push request bodies use the Prometheus text format (`Content-Type: text/plain; version=0.0.4` or `version=1.0.0`, UTF-8) or length-delimited protobuf (`application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=delimited`), the default of the Go client's push package. Bodies can be sent with `Content-Encoding: gzip`; `server.max_request_bytes` limits both the compressed and the decompressed size. Metric and label names must use the legacy character set. Families without a `TYPE` are untyped and are rejected unless `untyped_mode` is set. Sample timestamps are unsupported. Include the `+Inf` bucket, `_sum` and `_count` in each text histogram, and `_sum` and `_count` with summary quantiles.
 
 Errors use HTTP status codes and short text messages. Invalid input or policy returns `400`. Missing or invalid credentials return `401` for protected routes. A push to an unknown group also returns `401`, so group names cannot be probed without a credential. An unknown scrape group or a disabled endpoint can return `404`. An oversized body returns `413` and an unsupported format or encoding returns `415`. A conflicting live retry key returns `409`. Rate limits and quota exhaustion return `429`. Full admission, shutdown, a canceled request or a replaced configuration during push processing can return `503` before commit.
 

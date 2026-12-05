@@ -263,6 +263,7 @@ func (s *Store) Snapshot(groupName string) ([]metrics.Family, error) {
 			}
 			series.Labels = slices.Clone(series.Labels)
 			series.Hist = cloneDistribution(series.Hist)
+			series.Summary = series.Summary.Clone()
 			snapshot.Series = append(snapshot.Series, series.Series)
 		}
 		if len(snapshot.Series) > 0 {

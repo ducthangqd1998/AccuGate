@@ -137,3 +137,36 @@ func TestModeChangeConflicts(t *testing.T) {
 		t.Fatal("pushing a live family with another mode was accepted")
 	}
 }
+
+func TestSummaryLatestAndUntypedSum(t *testing.T) {
+	t.Parallel()
+	lim := Limits{MaxSeries: 16, MaxBytes: 4096}
+	st := New(lim, map[string]Limits{"a": lim})
+	policy := metrics.Policy{Summary: metrics.Latest, Untyped: metrics.Sum}
+	summary := func(count int, p50 float64) string {
+		return fmt.Sprintf("# TYPE s summary\ns{quantile=\"0.5\"} %g\ns_sum 1\ns_count %d\nu 2\n", p50, count)
+	}
+	for _, text := range []string{summary(3, 0.2), summary(5, 0.4)} {
+		if err := st.Apply(t.Context(), "a", parseMode(t, text, policy)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range snapshot(t, st, "a") {
+		switch f.Name {
+		case "s":
+			if got := f.Series[0].Summary; got.Count != 5 || got.Quantiles[0].Value != 0.4 {
+				t.Fatalf("summary = %+v", got)
+			}
+		case "u":
+			if f.Series[0].Value != 4 {
+				t.Fatalf("untyped sum = %v", f.Series[0].Value)
+			}
+		}
+	}
+	if got := st.ActiveSeries(); got != 4 {
+		t.Fatalf("active series = %d, want 3 summary series and 1 untyped", got)
+	}
+	if err := st.Apply(t.Context(), "a", parseMode(t, "# TYPE s_count gauge\ns_count 1\n", metrics.Policy{})); err == nil {
+		t.Fatal("a gauge reused a summary component name")
+	}
+}

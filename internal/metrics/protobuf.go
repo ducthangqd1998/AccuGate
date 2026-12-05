@@ -33,7 +33,7 @@ func parseProtobuf(body []byte, limits Limits, policies Policies) ([]Family, int
 			return nil, count, fmt.Errorf("metric %q: duplicate metric family", raw.GetName())
 		}
 		seen[raw.GetName()] = struct{}{}
-		count += protobufSamples(raw)
+		count += sampleCount(raw)
 		if count > limits.MaxSamples {
 			return nil, count, errors.New("batch exceeds the sample limit")
 		}
@@ -59,15 +59,19 @@ func parseProtobuf(body []byte, limits Limits, policies Policies) ([]Family, int
 	return batch, count, nil
 }
 
-// protobufSamples counts input samples like the text format does: one per
-// scalar and one per histogram bucket, count and sum.
-func protobufSamples(raw *dto.MetricFamily) int {
-	if raw.GetType() != dto.MetricType_HISTOGRAM {
-		return len(raw.Metric)
-	}
+// sampleCount counts input samples: one per scalar, and one per histogram
+// bucket, summary quantile, count and sum.
+func sampleCount(raw *dto.MetricFamily) int {
 	var count int
 	for _, metric := range raw.Metric {
-		count += len(metric.GetHistogram().GetBucket()) + 3
+		switch raw.GetType() {
+		case dto.MetricType_HISTOGRAM:
+			count += len(metric.GetHistogram().GetBucket()) + 3
+		case dto.MetricType_SUMMARY:
+			count += len(metric.GetSummary().GetQuantile()) + 2
+		default:
+			count++
+		}
 	}
 	return count
 }

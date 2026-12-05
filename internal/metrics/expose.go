@@ -34,6 +34,10 @@ func metricFamily(family Family) *dto.MetricFamily {
 		kind = dto.MetricType_COUNTER
 	case Histogram:
 		kind = dto.MetricType_HISTOGRAM
+	case Summary:
+		kind = dto.MetricType_SUMMARY
+	case Untyped:
+		kind = dto.MetricType_UNTYPED
 	}
 	out := &dto.MetricFamily{
 		Name:   &family.Name,
@@ -59,6 +63,14 @@ func metricFamily(family Family) *dto.MetricFamily {
 					UpperBound: &bucket.Upper, CumulativeCount: &bucket.Count,
 				})
 			}
+		case Summary:
+			summary := series.Summary
+			sample.Summary = &dto.Summary{SampleCount: &summary.Count, SampleSum: &summary.Sum}
+			for _, q := range summary.Quantiles {
+				sample.Summary.Quantile = append(sample.Summary.Quantile, &dto.Quantile{Quantile: &q.Quantile, Value: &q.Value})
+			}
+		case Untyped:
+			sample.Untyped = &dto.Untyped{Value: &series.Value}
 		default:
 			sample.Gauge = &dto.Gauge{Value: &series.Value}
 		}
