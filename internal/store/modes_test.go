@@ -222,3 +222,60 @@ func TestDeleteRemovesSeriesAndForgetsSources(t *testing.T) {
 		t.Fatalf("unknown group = %v", err)
 	}
 }
+
+func TestMetricSeriesLimit(t *testing.T) {
+	t.Parallel()
+	lim := Limits{MaxSeries: 16, MaxBytes: 1 << 16}
+	st := New(lim, map[string]Limits{"a": lim})
+	capped := metrics.Policy{Counter: metrics.Delta, Histogram: metrics.Delta, Gauge: metrics.Latest, MaxSeries: 2}
+	push := func(text string) error {
+		t.Helper()
+		return st.Apply(t.Context(), "a", parseMode(t, text, capped))
+	}
+	if err := push("# TYPE c_total counter\nc_total{k=\"1\"} 1\nc_total{k=\"2\"} 1\n"); err != nil {
+		t.Fatal(err)
+	}
+	// Updating existing series is allowed at the cap; a third is not.
+	if err := push("# TYPE c_total counter\nc_total{k=\"1\"} 1\n"); err != nil {
+		t.Fatalf("update at cap: %v", err)
+	}
+	err := push("# TYPE c_total counter\nc_total{k=\"3\"} 1\n# TYPE g gauge\ng 1\n")
+	if !errors.Is(err, ErrQuota) {
+		t.Fatalf("third series = %v, want ErrQuota", err)
+	}
+	if got := snapshot(t, st, "a"); len(got) != 1 || len(got[0].Series) != 2 {
+		t.Fatalf("rejected batch left state = %+v", got)
+	}
+	// Another metric has its own count, and deleting frees room.
+	if err := push("# TYPE g gauge\ng{k=\"1\"} 1\ng{k=\"2\"} 1\n"); err != nil {
+		t.Fatalf("other metric: %v", err)
+	}
+	if _, err := st.Delete("a", []metrics.Label{{Name: "k", Value: "1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := push("# TYPE c_total counter\nc_total{k=\"3\"} 1\n"); err != nil {
+		t.Fatalf("after delete: %v", err)
+	}
+	// A histogram counts each exported series: 1 bucket + count + sum = 3.
+	hist := "# TYPE h histogram\nh_bucket{le=\"+Inf\"} 1\nh_sum 1\nh_count 1\n"
+	if err := push(hist); !errors.Is(err, ErrQuota) {
+		t.Fatalf("histogram over cap = %v", err)
+	}
+}
+
+func TestMetricSeriesLimitAfterExpiry(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		lim := Limits{MaxSeries: 16, MaxBytes: 1 << 16}
+		st := New(lim, map[string]Limits{"a": lim})
+		policy := metrics.Policy{Gauge: metrics.Latest, TTL: time.Minute, MaxSeries: 1}
+		if err := st.Apply(t.Context(), "a", parseMode(t, "# TYPE g gauge\ng{k=\"1\"} 1\n", policy)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Minute)
+		st.Expire(time.Now())
+		if err := st.Apply(t.Context(), "a", parseMode(t, "# TYPE g gauge\ng{k=\"2\"} 1\n", policy)); err != nil {
+			t.Fatalf("after expiry: %v", err)
+		}
+	})
+}

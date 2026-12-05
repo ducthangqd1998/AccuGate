@@ -159,13 +159,20 @@ type aggregationYAML struct {
 	DropLabels    *[]string      `yaml:"drop_labels"`
 }
 
+// ruleYAML is a metric rule: aggregation overrides plus a series cap for
+// that metric alone.
+type ruleYAML struct {
+	aggregationYAML `yaml:",inline"`
+	MaxSeries       *int `yaml:"max_series"`
+}
+
 type groupYAML struct {
-	TokenEnv        string                     `yaml:"token_env"`
-	TokenFile       string                     `yaml:"token_file"`
-	ScrapeTokenEnv  string                     `yaml:"scrape_token_env"`
-	ScrapeTokenFile string                     `yaml:"scrape_token_file"`
-	Rules           map[string]aggregationYAML `yaml:"rules"`
-	Rate            Rate                       `yaml:"rate_limit"`
+	TokenEnv        string              `yaml:"token_env"`
+	TokenFile       string              `yaml:"token_file"`
+	ScrapeTokenEnv  string              `yaml:"scrape_token_env"`
+	ScrapeTokenFile string              `yaml:"scrape_token_file"`
+	Rules           map[string]ruleYAML `yaml:"rules"`
+	Rate            Rate                `yaml:"rate_limit"`
 	policyYAML      `yaml:",inline"`
 }
 
@@ -317,9 +324,15 @@ func parse(data []byte, secrets secretSource) (Config, error) {
 			if !parserLimits.MetricNameValid(metricName) || len(metricName) > lim.MaxNameBytes {
 				return Config{}, fmt.Errorf("group %q: invalid exact metric rule %q", name, metricName)
 			}
-			policy, err := resolveAggregation(group.Policies.Default, rule, parserLimits)
+			policy, err := resolveAggregation(group.Policies.Default, rule.aggregationYAML, parserLimits)
 			if err != nil {
 				return Config{}, fmt.Errorf("group %q metric %q: %w", name, metricName, err)
+			}
+			if rule.MaxSeries != nil {
+				if *rule.MaxSeries <= 0 || *rule.MaxSeries > group.Limits.MaxSeries {
+					return Config{}, fmt.Errorf("group %q metric %q: max_series must be positive and within the group's max_series", name, metricName)
+				}
+				policy.MaxSeries = *rule.MaxSeries
 			}
 			group.Policies.Rules[metricName] = policy
 		}

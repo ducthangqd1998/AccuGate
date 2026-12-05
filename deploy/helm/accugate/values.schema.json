@@ -68,6 +68,10 @@
         },
         "drop_labels": {
           "$ref": "#/definitions/dropLabels"
+        },
+        "max_series": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },

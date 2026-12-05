@@ -109,6 +109,7 @@ func (s *Store) expireFamily(g *group, name string, f *family, now time.Time) {
 			usage := recordUsage(rec)
 			removed.add(usage)
 			expired += usage.series
+			f.used -= usage.series
 			delete(f.series, key)
 			continue
 		}
@@ -221,7 +222,9 @@ func (s *Store) Delete(name string, matchers []metrics.Label) (int, error) {
 	for familyName, f := range g.families {
 		for key, rec := range f.series {
 			if metrics.Matches(rec.Labels, matchers) {
-				removed.add(recordUsage(rec))
+				usage := recordUsage(rec)
+				removed.add(usage)
+				f.used -= usage.series
 				delete(f.series, key)
 				deleted++
 				continue

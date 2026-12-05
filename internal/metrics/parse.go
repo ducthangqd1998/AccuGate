@@ -138,7 +138,7 @@ func normalizeFamily(raw *dto.MetricFamily, limits Limits, policy Policy) (Famil
 	}
 
 	family := Family{
-		Name: name, Help: help, Kind: kind, Mode: mode, TTL: policy.TTL,
+		Name: name, Help: help, Kind: kind, Mode: mode, TTL: policy.TTL, MaxSeries: policy.MaxSeries,
 		Series: make([]Series, 0, len(raw.Metric)),
 	}
 	seen := newSeriesSet(mode, len(raw.Metric))

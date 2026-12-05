@@ -92,7 +92,7 @@ func parseHistograms(body []byte, limits Limits, policies Policies, typed map[st
 			}
 		}
 		mode := policy.ModeFor(Histogram)
-		family := Family{Name: name, Help: meta.GetHelp(), Kind: Histogram, Mode: mode, TTL: policy.TTL}
+		family := Family{Name: name, Help: meta.GetHelp(), Kind: Histogram, Mode: mode, TTL: policy.TTL, MaxSeries: policy.MaxSeries}
 		family.Series = make([]Series, 0, len(entries))
 		seen := newSeriesSet(mode, len(entries))
 		for _, entry := range entries {

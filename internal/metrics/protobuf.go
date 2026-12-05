@@ -94,7 +94,7 @@ func protobufHistogram(raw *dto.MetricFamily, limits Limits, policy Policy) (Fam
 	if err := validateMetadata(name, raw.GetHelp(), limits); err != nil {
 		return Family{}, err
 	}
-	family := Family{Name: name, Help: raw.GetHelp(), Kind: Histogram, Mode: mode, TTL: policy.TTL,
+	family := Family{Name: name, Help: raw.GetHelp(), Kind: Histogram, Mode: mode, TTL: policy.TTL, MaxSeries: policy.MaxSeries,
 		Series: make([]Series, 0, len(raw.Metric))}
 	seen := newSeriesSet(mode, len(raw.Metric))
 	for _, metric := range raw.Metric {
