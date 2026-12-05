@@ -38,22 +38,31 @@ const (
 )
 
 // Parse returns normalized families and the number of parsed samples,
-// including samples rejected during semantic validation.
-func Parse(body []byte, format Format, limits Limits, policies Policies) ([]Family, int, error) {
+// including samples rejected during semantic validation. Grouping labels are
+// set on every sample before drop_labels apply, replacing pushed labels of
+// the same name, as the Pushgateway does with its grouping key.
+func Parse(body []byte, format Format, limits Limits, policies Policies, grouping []Label) ([]Family, int, error) {
 	if format == Protobuf {
-		return parseProtobuf(body, limits, policies)
+		return parseProtobuf(body, limits, policies, grouping)
 	}
-	return ParsePush(body, limits, policies)
+	return parseText(body, limits, policies, grouping)
 }
 
 // ParsePush parses the text format. It retains the scalar fast path.
 // Histograms require a second flat parse because the DTO parser folds
 // repeated count and sum lines together.
 func ParsePush(body []byte, limits Limits, policies Policies) ([]Family, int, error) {
+	return parseText(body, limits, policies, nil)
+}
+
+func parseText(body []byte, limits Limits, policies Policies, grouping []Label) ([]Family, int, error) {
 	parser := expfmt.NewTextParser(model.LegacyValidation)
 	parsed, err := parser.TextToMetricFamilies(bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, fmt.Errorf("invalid Prometheus text: %w", err)
+	}
+	for _, family := range parsed {
+		setGrouping(family, grouping)
 	}
 
 	var count int
@@ -77,7 +86,7 @@ func ParsePush(body []byte, limits Limits, policies Policies) ([]Family, int, er
 	}
 	batch := make([]Family, 0, len(parsed))
 	if len(histograms) > 0 {
-		histBatch, components, err := parseHistograms(body, limits, policies, histograms)
+		histBatch, components, err := parseHistograms(body, limits, policies, histograms, grouping)
 		count += components
 		if err != nil {
 			return nil, count, err

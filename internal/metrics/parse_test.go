@@ -131,7 +131,7 @@ func TestParseProtobuf(t *testing.T) {
 		Metric: []*dto.Metric{{Gauge: &dto.Gauge{Value: proto.Float64(7)}}},
 	}
 	policies := Policies{Default: Policy{Histogram: Delta}}
-	batch, count, err := Parse(encodeProtobuf(t, histogram, gauge), Protobuf, limits, policies)
+	batch, count, err := Parse(encodeProtobuf(t, histogram, gauge), Protobuf, limits, policies, nil)
 	if err != nil || count != 5 || len(batch) != 2 {
 		t.Fatalf("parse = %d families, count %d, error %v", len(batch), count, err)
 	}
@@ -170,7 +170,7 @@ func TestParseProtobuf(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if _, _, err := Parse(tt.body, Protobuf, limits, policies); err == nil || !strings.Contains(err.Error(), tt.reason) {
+			if _, _, err := Parse(tt.body, Protobuf, limits, policies, nil); err == nil || !strings.Contains(err.Error(), tt.reason) {
 				t.Fatalf("error = %v, want %q", err, tt.reason)
 			}
 		})

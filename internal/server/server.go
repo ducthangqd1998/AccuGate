@@ -44,6 +44,9 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 	}
 	s.cfg.Store(makeRuntime(cfg, nil))
 	s.mux.HandleFunc("POST /api/v1/groups/{group}/push", s.push)
+	s.mux.HandleFunc("PUT /pushgateway/{group}/metrics/{grouping...}", s.pushgatewayPush)
+	s.mux.HandleFunc("POST /pushgateway/{group}/metrics/{grouping...}", s.pushgatewayPush)
+	s.mux.HandleFunc("DELETE /pushgateway/{group}/metrics/{grouping...}", s.pushgatewayDelete)
 	s.mux.HandleFunc("GET /metrics/{group}", s.scrape)
 	s.mux.HandleFunc("GET /metrics", s.selfMetrics)
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -71,6 +74,13 @@ func (s *Server) readiness(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) push(w http.ResponseWriter, r *http.Request) {
+	s.handlePush(w, r, r.PathValue("group"), "", http.StatusNoContent)
+}
+
+// handlePush admits, parses and commits one push. A non-empty groupingPath is
+// a Pushgateway grouping key, whose labels are set on every sample and whose
+// push time is recorded. success is the status sent for an accepted push.
+func (s *Server) handlePush(w http.ResponseWriter, r *http.Request, name, groupingPath string, success int) {
 	start := time.Now()
 	result, groupLabel := "invalid", ""
 	defer func() {
@@ -79,7 +89,6 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	cfg := s.cfg.Load()
-	name := r.PathValue("group")
 	group, ok := cfg.Groups[name]
 	if ok {
 		// Only configured names become label values.
@@ -93,6 +102,14 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 	if !authorize(w, r, group.PushToken) {
 		result = "unauthorized"
 		return
+	}
+	var grouping []metrics.Label
+	if groupingPath != "" {
+		var err error
+		if grouping, err = groupingKey(groupingPath, cfg.ParserLimits); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	// Reject malformed requests before they take an admission slot or a rate token.
 	format, gzipped, ok := inputFormat(r.Header)
@@ -142,7 +159,7 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, err := requestKey(r.Header, cfg.Server, data)
+	req, err := requestKey(r.Header, cfg.Server, groupingPath, data)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -155,7 +172,7 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 		}
 		if replayed {
 			result = "replayed"
-			w.WriteHeader(http.StatusNoContent)
+			w.WriteHeader(success)
 			return
 		}
 	}
@@ -165,7 +182,10 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-s.workSlots }()
-	batch, count, err := metrics.Parse(data, format, cfg.ParserLimits, group.Policies)
+	batch, count, err := metrics.Parse(data, format, cfg.ParserLimits, group.Policies, grouping)
+	if err == nil && grouping != nil {
+		batch, err = withPushTime(batch, group, grouping, start)
+	}
 	s.telemetry.SamplesReceived.Add(float64(count))
 	if err != nil {
 		s.rejectSamples("invalid", count)
@@ -182,7 +202,7 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 	if replayed {
 		result = "replayed"
 	}
-	w.WriteHeader(http.StatusNoContent)
+	w.WriteHeader(success)
 }
 
 func (s *Server) rejectSamples(reason string, count int) {
@@ -321,24 +341,48 @@ func tooLarge(err error) error {
 	return err
 }
 
-func authorize(w http.ResponseWriter, r *http.Request, expected [sha256.Size]byte) bool {
-	values := r.Header.Values("Authorization")
-	if len(values) == 1 {
-		scheme, token, found := strings.Cut(values[0], " ")
-		if found && strings.EqualFold(scheme, "Bearer") {
-			digest := sha256.Sum256([]byte(strings.TrimLeft(token, " ")))
-			if subtle.ConstantTimeCompare(digest[:], expected[:]) == 1 {
-				return true
-			}
+// authorize accepts a bearer token, or a basic-auth password for clients
+// such as Pushgateway libraries that only send basic auth, matching any of
+// the expected digests. The basic-auth user name is ignored.
+func authorize(w http.ResponseWriter, r *http.Request, expected ...[sha256.Size]byte) bool {
+	if token, ok := credential(r); ok {
+		digest := sha256.Sum256([]byte(token))
+		match := 0
+		for _, want := range expected {
+			match |= subtle.ConstantTimeCompare(digest[:], want[:])
+		}
+		if match == 1 {
+			return true
 		}
 	}
 	unauthorized(w)
 	return false
 }
 
+func credential(r *http.Request) (string, bool) {
+	values := r.Header.Values("Authorization")
+	if len(values) != 1 {
+		return "", false
+	}
+	scheme, token, found := strings.Cut(values[0], " ")
+	if !found {
+		return "", false
+	}
+	switch {
+	case strings.EqualFold(scheme, "Bearer"):
+		token = strings.TrimLeft(token, " ")
+		return token, token != ""
+	case strings.EqualFold(scheme, "Basic"):
+		_, password, ok := r.BasicAuth()
+		return password, ok && password != ""
+	}
+	return "", false
+}
+
 func unauthorized(w http.ResponseWriter) {
-	w.Header().Set("WWW-Authenticate", "Bearer")
-	http.Error(w, "valid bearer token required", http.StatusUnauthorized)
+	w.Header().Add("WWW-Authenticate", "Bearer")
+	w.Header().Add("WWW-Authenticate", `Basic realm="accugate", charset="UTF-8"`)
+	http.Error(w, "valid credentials required", http.StatusUnauthorized)
 }
 
 // acquireWork waits for a work slot until the request ends or the deadline

@@ -201,3 +201,47 @@ func (s *Store) Reconfigure(global Limits, groups map[string]Limits, keyCapacity
 	s.limits = global
 	return nil
 }
+
+// Delete removes the group's series whose labels include every matcher, and
+// forgets cumulative sources whose labels match without changing the totals
+// they already contributed. It returns the number of series removed.
+func (s *Store) Delete(name string, matchers []metrics.Label) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.groups[name]
+	if !ok {
+		return 0, ErrUnknownGroup
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var removed usage
+	var deleted int
+	for familyName, f := range g.families {
+		for key, rec := range f.series {
+			if metrics.Matches(rec.Labels, matchers) {
+				removed.add(recordUsage(rec))
+				delete(f.series, key)
+				deleted++
+				continue
+			}
+			for sourceKey, state := range rec.sources {
+				if metrics.Matches(metrics.DecodeLabelKey(sourceKey), matchers) {
+					removed.add(sourceUsage(sourceKey, state))
+					delete(rec.sources, sourceKey)
+				}
+			}
+		}
+		if len(f.series) == 0 {
+			delete(g.families, familyName)
+			for _, wire := range (metrics.Family{Name: familyName, Kind: f.kind}).WireNames() {
+				delete(g.names, wire)
+			}
+			removed.bytes += familyNameBytes(familyName, f.kind) + int64(len(f.help))
+		}
+	}
+	if removed != (usage{}) {
+		g.used.sub(removed)
+		s.release(removed, 0, 0)
+	}
+	return deleted, nil
+}
