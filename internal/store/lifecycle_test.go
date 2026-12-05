@@ -95,8 +95,48 @@ func TestGaugeModesAndExpiry(t *testing.T) {
 			}
 		}
 		time.Sleep(time.Second)
-		if removed := st.Expire(time.Now()); removed != 1 || st.ActiveSeries() != 2 {
+		// The push above reclaimed the first expired total early; the sweep
+		// reports it together with the second expiry.
+		if removed := st.Expire(time.Now()); removed != 2 || st.ActiveSeries() != 2 {
 			t.Fatalf("removed %d, retained %d", removed, st.ActiveSeries())
+		}
+	})
+}
+
+func TestExpiredFamilyDoesNotPinSchemaBeforeSweep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lim := Limits{MaxSeries: 16, MaxBytes: 4096}
+		st := New(lim, map[string]Limits{"a": lim})
+		parseWith := func(text string, policy metrics.Policy) []metrics.Family {
+			t.Helper()
+			limits := parseLimits
+			limits.MaxBuckets = 4
+			out, _, err := metrics.ParsePush([]byte(text), limits, metrics.Policies{Default: policy})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		hist := func(le string) string {
+			return "# TYPE h histogram\nh_bucket{le=\"" + le + "\"} 1\nh_bucket{le=\"+Inf\"} 1\nh_sum 1\nh_count 1\n"
+		}
+		expiring := metrics.Policy{HistogramDelta: true, TTL: time.Second}
+		if err := st.Apply(t.Context(), "a", parseWith(hist("1"), expiring)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		if err := st.Apply(t.Context(), "a", parseWith(hist("2"), expiring)); err != nil {
+			t.Fatalf("new bucket schema after expiry: %v", err)
+		}
+		time.Sleep(time.Second)
+		if err := st.Apply(t.Context(), "a", parseWith("# TYPE h_count gauge\nh_count 3\n", metrics.Policy{})); err != nil {
+			t.Fatalf("expired histogram still reserves its component names: %v", err)
+		}
+		if got := st.ActiveSeries(); got != 1 {
+			t.Fatalf("active series = %d, want only the gauge", got)
+		}
+		if removed := st.Expire(time.Now()); removed != 8 {
+			t.Fatalf("expired = %d, want both histogram generations (2 x 4 series)", removed)
 		}
 	})
 }
