@@ -45,8 +45,8 @@ type histogramSeries struct {
 
 func parseHistograms(body []byte, limits Limits, policies Policies, typed map[string]*dto.MetricFamily) ([]Family, int, error) {
 	for name, meta := range typed {
-		if !policies.For(name).HistogramDelta {
-			return nil, 0, fmt.Errorf("metric %q: histogram input requires delta mode", name)
+		if _, err := acceptMode(Histogram, policies.For(name)); err != nil {
+			return nil, 0, fmt.Errorf("metric %q: %w", name, err)
 		}
 		// Validate generated names against the same bound as scalar names.
 		if err := validateMetadata(name+"_bucket", meta.GetHelp(), limits); err != nil {
@@ -92,10 +92,15 @@ func parseHistograms(body []byte, limits Limits, policies Policies, typed map[st
 				}
 			}
 		}
-		family := Family{Name: name, Help: meta.GetHelp(), Kind: Histogram, TTL: policy.TTL}
+		mode := policy.ModeFor(Histogram)
+		family := Family{Name: name, Help: meta.GetHelp(), Kind: Histogram, Mode: mode, TTL: policy.TTL}
 		family.Series = make([]Series, 0, len(entries))
+		seen := newSeriesSet(mode, len(entries))
 		for _, entry := range entries {
 			if err := entry.validate(); err != nil {
+				return nil, count, fmt.Errorf("metric %q: %w", name, err)
+			}
+			if err := seen.add(entry.series); err != nil {
 				return nil, count, fmt.Errorf("metric %q: %w", name, err)
 			}
 			family.Series = append(family.Series, entry.series)
@@ -128,11 +133,13 @@ func addHistogramPart(entries map[string]*histogramSeries, suffix string, raw *d
 	if err != nil {
 		return err
 	}
-	entry := entries[series.Key]
+	// Group components by their source labels; distinct sources that
+	// drop_labels merge are checked as duplicates afterwards.
+	entry := entries[series.SourceKey()]
 	if entry == nil {
 		series.Hist = &Distribution{}
 		entry = &histogramSeries{series: series}
-		entries[series.Key] = entry
+		entries[series.SourceKey()] = entry
 	}
 	hist := entry.series.Hist
 	value := raw.GetUntyped().GetValue()

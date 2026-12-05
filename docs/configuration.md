@@ -38,13 +38,24 @@ Settings are resolved from `defaults` to group overrides and then to exact metri
 | `max_series` | `10000` | Group series limit, capped by the corresponding global limit. |
 | `max_state_bytes` | `16777216` | Group logical memory limit, capped by the corresponding global limit. |
 | `max_inflight_pushes` | `4` | Admitted pushes for the group, capped by `server.max_inflight_pushes`. A slow or busy producer can only exhaust its own group's slots. |
-| `counter_mode` | `reject` | Set `delta` to sum increments. |
-| `histogram_mode` | `reject` | Set `delta` to merge classic histograms with matching bucket boundaries. |
+| `counter_mode` | `reject` | How pushed counters combine: `delta`, `latest`, `cumulative` or `reject`. See [aggregation modes](#aggregation-modes). |
+| `histogram_mode` | `reject` | How pushed histograms combine: `delta`, `latest`, `cumulative` or `reject`. Merging modes require matching bucket boundaries within a family. |
 | `gauge_mode` | `latest` | Choose `latest`, `sum`, `min` or `max`. |
 | `ttl` | `0s` | Drop inactive series after this interval. Zero disables expiry. |
 | `drop_labels` | `[]` | Strip these labels before series identification. A resulting duplicate rejects the batch. |
 
 Use `groups.<group>.rules.<metric>` to override aggregation mode, TTL or dropped labels. An explicit empty list overrides inherited `drop_labels`. Quotas apply at group and global levels. To rate-limit a group, configure both `rate_limit.requests_per_second` and `rate_limit.burst`. See the [advanced example](../examples/p1.yaml).
+
+## Aggregation modes
+
+| Mode | Applies to | Behavior |
+| --- | --- | --- |
+| `delta` | Counters, histograms | Adds each pushed value. Use it for short-lived jobs that push the increments of one run from a fresh registry. |
+| `latest` | Counters, histograms, gauges | Keeps the most recent push, like the Pushgateway. |
+| `cumulative` | Counters, histograms | Producers push running totals. AccuGate remembers the last total of each source series, meaning its label set before `drop_labels`, and adds the increase. A lower total counts as a restart, so the whole new total is added; a source's first push also counts in full. Use it for long-running producers, or to sum many producers into one series by dropping their identifying label. |
+| `sum`, `min`, `max` | Gauges | Combine gauge values in commit order. |
+
+In `cumulative` mode, several sources of one exported series may appear in one batch. Each remembered source costs bytes from the group's `max_state_bytes`; set `ttl` so that sources which stop pushing are forgotten. A forgotten source that pushes again counts its total in full. A family keeps the mode it was first pushed with, and a reload that changes the mode of a family with live data is rejected.
 
 ## HTTP endpoints
 

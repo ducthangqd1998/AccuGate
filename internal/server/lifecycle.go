@@ -105,14 +105,7 @@ func (s *Server) Reload(next config.Config) error {
 		if before.TTL != after.TTL || !slices.Equal(before.DropLabels, after.DropLabels) {
 			return false
 		}
-		switch kind {
-		case metrics.Counter:
-			return after.CounterDelta
-		case metrics.Histogram:
-			return after.HistogramDelta
-		default:
-			return before.Gauge == after.Gauge
-		}
+		return before.ModeFor(kind) == after.ModeFor(kind)
 	}
 	if err := s.store.Reconfigure(next.GlobalLimits, groupLimits(next), capacity, compatible); err != nil {
 		return err

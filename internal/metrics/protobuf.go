@@ -74,8 +74,9 @@ func protobufSamples(raw *dto.MetricFamily) int {
 
 func protobufHistogram(raw *dto.MetricFamily, limits Limits, policy Policy) (Family, error) {
 	name := raw.GetName()
-	if !policy.HistogramDelta {
-		return Family{}, errors.New("histogram input requires delta mode")
+	mode, err := acceptMode(Histogram, policy)
+	if err != nil {
+		return Family{}, err
 	}
 	if err := validateMetadata(name+"_bucket", raw.GetHelp(), limits); err != nil {
 		return Family{}, err
@@ -83,18 +84,17 @@ func protobufHistogram(raw *dto.MetricFamily, limits Limits, policy Policy) (Fam
 	if err := validateMetadata(name, raw.GetHelp(), limits); err != nil {
 		return Family{}, err
 	}
-	family := Family{Name: name, Help: raw.GetHelp(), Kind: Histogram, TTL: policy.TTL,
+	family := Family{Name: name, Help: raw.GetHelp(), Kind: Histogram, Mode: mode, TTL: policy.TTL,
 		Series: make([]Series, 0, len(raw.Metric))}
-	seen := make(map[string]struct{}, len(raw.Metric))
+	seen := newSeriesSet(mode, len(raw.Metric))
 	for _, metric := range raw.Metric {
 		series, err := protobufHistogramSeries(metric, limits, policy.DropLabels)
 		if err != nil {
 			return Family{}, err
 		}
-		if _, exists := seen[series.Key]; exists {
-			return Family{}, errors.New("duplicate series in batch")
+		if err := seen.add(series); err != nil {
+			return Family{}, err
 		}
-		seen[series.Key] = struct{}{}
 		family.Series = append(family.Series, series)
 	}
 	return family, nil

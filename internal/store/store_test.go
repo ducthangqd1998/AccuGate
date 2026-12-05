@@ -18,7 +18,7 @@ var parseLimits = metrics.Limits{
 
 func parse(t *testing.T, text string) []metrics.Family {
 	t.Helper()
-	batch, _, err := metrics.ParsePush([]byte(text), parseLimits, metrics.Policies{Default: metrics.Policy{CounterDelta: true}})
+	batch, _, err := metrics.ParsePush([]byte(text), parseLimits, metrics.Policies{Default: metrics.Policy{Counter: metrics.Delta}})
 	if err != nil {
 		t.Fatal(err)
 	}

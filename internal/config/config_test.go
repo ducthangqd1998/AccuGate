@@ -67,10 +67,10 @@ groups:
 	}
 	g := cfg.Groups["batch"]
 	base, rule := g.Policies.For("other"), g.Policies.For("queue_depth")
-	if base.Gauge != metrics.Min || base.TTL != 3*time.Minute || len(base.DropLabels) != 1 || !base.HistogramDelta {
+	if base.Gauge != metrics.Min || base.TTL != 3*time.Minute || len(base.DropLabels) != 1 || base.Histogram != metrics.Delta {
 		t.Fatalf("default policy = %+v", base)
 	}
-	if rule.Gauge != "" || rule.TTL != 0 || len(rule.DropLabels) != 0 || !rule.HistogramDelta {
+	if rule.ModeFor(metrics.Gauge) != metrics.Latest || rule.TTL != 0 || len(rule.DropLabels) != 0 || rule.Histogram != metrics.Delta {
 		t.Fatalf("exact rule = %+v", rule)
 	}
 	if !cfg.Server.AdminEnabled || cfg.Server.DiscoveryAddress != "accugate.local:9091" ||
@@ -94,7 +94,7 @@ func TestConfigInheritance(t *testing.T) {
 	if cfg.Server.MaxInflightPushes != 32 || cfg.Groups["batch"].MaxInflightPushes != 4 {
 		t.Fatalf("inflight defaults: server %d, group %d", cfg.Server.MaxInflightPushes, cfg.Groups["batch"].MaxInflightPushes)
 	}
-	if !cfg.Groups["batch"].Policies.Default.CounterDelta || cfg.Groups["ci"].Policies.Default.CounterDelta {
+	if cfg.Groups["batch"].Policies.Default.Counter != metrics.Delta || cfg.Groups["ci"].Policies.Default.ModeFor(metrics.Counter) != metrics.Reject {
 		t.Fatal("counter mode was not inherited or overridden")
 	}
 	if cfg.Groups["batch"].PushToken != sha256.Sum256([]byte("batch-push-token")) {
@@ -116,7 +116,7 @@ func TestInvalidConfig(t *testing.T) {
 		{"group inflight above server", "max_series: 12", "max_series: 12\n    max_inflight_pushes: 33", "max_inflight_pushes"},
 		{"zero server inflight", "request_timeout: 3s", "request_timeout: 3s\n  max_inflight_pushes: 0", "positive request limits"},
 		{"invalid group", "  ci:", "  a.b:", "invalid group name"},
-		{"invalid counter mode", "counter_mode: reject", "counter_mode: cumulative", "delta or reject"},
+		{"invalid counter mode", "counter_mode: reject", "counter_mode: total", "counter_mode must be one of"},
 		{"negative timeout", "request_timeout: 3s", "request_timeout: -3s", "positive request limits"},
 		{"listen without port", "request_timeout: 3s", "listen: localhost", "server.listen"},
 		{"listen port out of range", "request_timeout: 3s", "listen: 'localhost:65536'", "server.listen"},

@@ -16,7 +16,7 @@ func TestClassicHistogram(t *testing.T) {
 	t.Parallel()
 	limits := testLimits
 	limits.MaxBuckets = 2
-	policy := Policies{Rules: map[string]Policy{"latency_seconds": {HistogramDelta: true}}}
+	policy := Policies{Rules: map[string]Policy{"latency_seconds": {Histogram: Delta}}}
 	batch, count, err := ParsePush([]byte(distributionText), limits, policy)
 	if err != nil || len(batch) != 1 || count != 4 {
 		t.Fatalf("parse count %d, batch %v, error %v", count, batch, err)
@@ -39,7 +39,7 @@ func TestInvalidClassicHistogram(t *testing.T) {
 	t.Parallel()
 	limits := testLimits
 	limits.MaxBuckets = 3
-	policy := Policies{Default: Policy{HistogramDelta: true}}
+	policy := Policies{Default: Policy{Histogram: Delta}}
 	for _, tt := range []struct{ name, input string }{
 		{"duplicate count", distributionText + "latency_seconds_count{team=\"a\"} 3\n"},
 		{"duplicate sum", distributionText + "latency_seconds_sum{team=\"a\"} -0.25\n"},
@@ -81,7 +81,7 @@ func FuzzParseClassicBatch(f *testing.F) {
 		}
 		limits := testLimits
 		limits.MaxBuckets = 5
-		policy := Policies{Default: Policy{CounterDelta: true, HistogramDelta: true}}
+		policy := Policies{Default: Policy{Counter: Delta, Histogram: Delta}}
 		batch, _, err := ParsePush(data, limits, policy)
 		if err != nil {
 			return
