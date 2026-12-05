@@ -1,3 +1,4 @@
+// Command accugate runs the AccuGate metrics gateway.
 package main
 
 import (
@@ -23,8 +24,9 @@ import (
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, os.Args[1:], logger); err != nil && !errors.Is(err, flag.ErrHelp) {
+	err := run(ctx, os.Args[1:], logger)
+	stop()
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		logger.Error("accugate stopped", "error", err)
 		os.Exit(1)
 	}

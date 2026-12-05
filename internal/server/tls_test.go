@@ -40,7 +40,9 @@ func TestTLSClientAuthAndRotation(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- httpServer.ServeTLS(listener, "", "") }()
 	t.Cleanup(func() {
-		httpServer.Close()
+		if err := httpServer.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
 		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
 			t.Errorf("serve: %v", err)
 		}
@@ -61,7 +63,9 @@ func TestTLSClientAuthAndRotation(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
+		if err := resp.Body.Close(); err != nil {
+			return nil, err
+		}
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("health = %d", resp.StatusCode)
 		}

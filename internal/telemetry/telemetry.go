@@ -1,3 +1,4 @@
+// Package telemetry exports AccuGate's own operational metrics.
 package telemetry
 
 import (
@@ -18,6 +19,7 @@ type Source interface {
 	Usage() []store.GroupUsage
 }
 
+// Telemetry holds the self-metrics updated by the server and their handler.
 type Telemetry struct {
 	PushRequests    *prometheus.CounterVec
 	PushDuration    prometheus.Histogram
@@ -29,6 +31,7 @@ type Telemetry struct {
 	Handler         http.Handler
 }
 
+// New registers the self-metrics, reading usage from source at scrape time.
 func New(source Source) *Telemetry {
 	t := &Telemetry{
 		PushRequests: prometheus.NewCounterVec(prometheus.CounterOpts{

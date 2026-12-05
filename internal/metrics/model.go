@@ -1,3 +1,5 @@
+// Package metrics parses, normalizes and encodes Prometheus metric families
+// in the text and protobuf formats.
 package metrics
 
 import (
@@ -5,8 +7,10 @@ import (
 	"time"
 )
 
+// Kind is a metric type.
 type Kind uint8
 
+// Metric kinds.
 const (
 	Counter Kind = iota + 1
 	Gauge
@@ -45,9 +49,11 @@ const (
 	// (the label set before drop_labels) and adds each source's increase,
 	// counting a decrease as a reset.
 	Cumulative Mode = "cumulative"
-	// Sum, Min and Max combine gauge values.
+	// Sum adds gauge values.
 	Sum Mode = "sum"
+	// Min keeps the smallest gauge value.
 	Min Mode = "min"
+	// Max keeps the largest gauge value.
 	Max Mode = "max"
 )
 
@@ -84,11 +90,13 @@ func (p Policy) ModeFor(kind Kind) Mode {
 	return mode
 }
 
+// Policies are a group's default aggregation policy and exact metric-name rules.
 type Policies struct {
 	Default Policy
 	Rules   map[string]Policy
 }
 
+// For returns the policy that applies to the metric name.
 func (p Policies) For(name string) Policy {
 	if rule, ok := p.Rules[name]; ok {
 		return rule
@@ -96,11 +104,14 @@ func (p Policies) For(name string) Policy {
 	return p.Default
 }
 
+// Label is a label name and value.
 type Label struct {
 	Name  string
 	Value string
 }
 
+// Series is one labeled sample of a family. Exactly one value field applies,
+// depending on the family's kind.
 type Series struct {
 	Key    string
 	Labels []Label
@@ -119,6 +130,7 @@ type SummaryValue struct {
 	Quantiles []Quantile
 }
 
+// Quantile is a summary quantile and its value.
 type Quantile struct {
 	Quantile float64
 	Value    float64
@@ -142,6 +154,7 @@ func (s Series) SourceKey() string {
 	return s.Key
 }
 
+// Family is a normalized metric family.
 type Family struct {
 	Name   string
 	Help   string

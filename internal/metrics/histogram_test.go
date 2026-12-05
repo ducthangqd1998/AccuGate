@@ -17,7 +17,7 @@ func TestClassicHistogram(t *testing.T) {
 	limits := testLimits
 	limits.MaxBuckets = 2
 	policy := Policies{Rules: map[string]Policy{"latency_seconds": {Histogram: Delta}}}
-	batch, count, err := ParsePush([]byte(distributionText), limits, policy)
+	batch, count, err := Parse([]byte(distributionText), Text, limits, policy, nil)
 	if err != nil || len(batch) != 1 || count != 4 {
 		t.Fatalf("parse count %d, batch %v, error %v", count, batch, err)
 	}
@@ -26,10 +26,10 @@ func TestClassicHistogram(t *testing.T) {
 		t.Fatalf("unexpected histogram: %+v", hist)
 	}
 	var text bytes.Buffer
-	if err := WriteText(&text, batch); err != nil {
+	if err := Write(&text, batch, Text); err != nil {
 		t.Fatal(err)
 	}
-	next, count, err := ParsePush(text.Bytes(), limits, policy)
+	next, count, err := Parse(text.Bytes(), Text, limits, policy, nil)
 	if err != nil || count != 4 || next[0].Series[0].Hist.Count != 3 {
 		t.Fatalf("exposed histogram round-trip: %v %d %v, text %s", next, count, err, text.String())
 	}
@@ -56,7 +56,7 @@ func TestInvalidClassicHistogram(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if batch, _, err := ParsePush([]byte(tt.input), limits, policy); err == nil || batch != nil {
+			if batch, _, err := Parse([]byte(tt.input), Text, limits, policy, nil); err == nil || batch != nil {
 				t.Fatalf("accepted invalid histogram with result %+v", batch)
 			}
 		})
@@ -67,7 +67,7 @@ func TestProjectionRejectsNewDuplicates(t *testing.T) {
 	t.Parallel()
 	policy := Policies{Default: Policy{DropLabels: []string{"run_id"}}}
 	text := "# TYPE m gauge\nm{run_id=\"1\",env=\"dev\"} 1\nm{env=\"dev\",run_id=\"2\"} 2\n"
-	if _, _, err := ParsePush([]byte(text), testLimits, policy); err == nil {
+	if _, _, err := Parse([]byte(text), Text, testLimits, policy, nil); err == nil {
 		t.Fatal("label projection collapsed a batch into duplicate series")
 	}
 }
@@ -82,15 +82,15 @@ func FuzzParseClassicBatch(f *testing.F) {
 		limits := testLimits
 		limits.MaxBuckets = 5
 		policy := Policies{Default: Policy{Counter: Delta, Histogram: Delta}}
-		batch, _, err := ParsePush(data, limits, policy)
+		batch, _, err := Parse(data, Text, limits, policy, nil)
 		if err != nil {
 			return
 		}
 		var text bytes.Buffer
-		if err := WriteText(&text, batch); err != nil {
+		if err := Write(&text, batch, Text); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := ParsePush(text.Bytes(), limits, policy); err != nil {
+		if _, _, err := Parse(text.Bytes(), Text, limits, policy, nil); err != nil {
 			t.Fatalf("could not parse exposed batch: %v", err)
 		}
 	})

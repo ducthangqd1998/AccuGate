@@ -95,6 +95,8 @@ func groupLimits(cfg config.Config) map[string]store.Limits {
 	return limits
 }
 
+// Reload applies next if it keeps startup settings and does not reinterpret
+// live data. On error the current configuration stays active.
 func (s *Server) Reload(next config.Config) error {
 	s.generation.Lock()
 	defer s.generation.Unlock()
@@ -146,6 +148,7 @@ func (s *Server) TLSConfig() *tls.Config {
 	}
 }
 
+// Expire reclaims expired series and retry keys and counts them.
 func (s *Server) Expire(now time.Time) {
 	s.generation.RLock()
 	defer s.generation.RUnlock()

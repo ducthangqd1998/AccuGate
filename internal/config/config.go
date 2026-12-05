@@ -1,3 +1,5 @@
+// Package config loads and validates the YAML configuration and the
+// credentials and certificates it names.
 package config
 
 import (
@@ -56,6 +58,7 @@ type TLS struct {
 	ClientAuth  tls.ClientAuthType
 }
 
+// Server holds listener, credential and request limit settings.
 type Server struct {
 	Listen               string
 	TLS                  *TLS // nil serves plain HTTP
@@ -71,6 +74,7 @@ type Server struct {
 	RequestTimeout       time.Duration
 }
 
+// Group holds one group's credentials, aggregation policies and limits.
 type Group struct {
 	PushTokens Tokens
 	Policies   metrics.Policies
@@ -81,11 +85,13 @@ type Group struct {
 	MaxInflightPushes int
 }
 
+// Rate is a group's token-bucket push rate limit.
 type Rate struct {
 	PerSecond int `yaml:"requests_per_second"`
 	Burst     int `yaml:"burst"`
 }
 
+// Config is a validated configuration.
 type Config struct {
 	Server       Server
 	GlobalLimits store.Limits
@@ -187,7 +193,7 @@ func readSecretFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer f.Close() //nolint:errcheck // read-only file; closing cannot lose data
 	data, err := io.ReadAll(io.LimitReader(f, maxSecretFileSize+1))
 	if err != nil {
 		return nil, err

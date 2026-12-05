@@ -62,10 +62,8 @@ func groupingKey(path string, limits metrics.Limits) ([]metrics.Label, error) {
 			len(value) > limits.MaxLabelValueBytes || !utf8.ValidString(value) {
 			return nil, fmt.Errorf("invalid grouping label %q", name)
 		}
-		for _, existing := range labels {
-			if existing.Name == name {
-				return nil, fmt.Errorf("duplicate grouping label %q", name)
-			}
+		if slices.ContainsFunc(labels, func(l metrics.Label) bool { return l.Name == name }) {
+			return nil, fmt.Errorf("duplicate grouping label %q", name)
 		}
 		labels = append(labels, metrics.Label{Name: name, Value: value})
 	}
@@ -143,7 +141,9 @@ func (s *Server) deleteMatching(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(w, "{\"deleted\":%d}\n", deleted)
+	if _, err := fmt.Fprintf(w, "{\"deleted\":%d}\n", deleted); err != nil {
+		s.logger.Debug("delete response could not be written", "group", name)
+	}
 }
 
 // deleteSeries removes matching series under the generation lock.
@@ -173,10 +173,8 @@ func deleteTokens(cfg *runtimeConfig, group config.Group) config.Tokens {
 // must not set that metric itself.
 func withPushTime(batch []metrics.Family, group config.Group, grouping []metrics.Label, now time.Time) ([]metrics.Family, error) {
 	for _, family := range batch {
-		for _, wire := range family.WireNames() {
-			if wire == pushTimeMetric {
-				return nil, fmt.Errorf("metric %q is reserved for the push time", pushTimeMetric)
-			}
+		if slices.Contains(family.WireNames(), pushTimeMetric) {
+			return nil, fmt.Errorf("metric %q is reserved for the push time", pushTimeMetric)
 		}
 	}
 	return append(batch, pushTimeFamily(group, grouping, now)), nil
@@ -188,7 +186,7 @@ func pushTimeFamily(group config.Group, grouping []metrics.Label, now time.Time)
 	policy := group.Policies.For(pushTimeMetric)
 	labels := make([]metrics.Label, 0, len(grouping))
 	for _, label := range grouping {
-		if !containsString(policy.DropLabels, label.Name) {
+		if !slices.Contains(policy.DropLabels, label.Name) {
 			labels = append(labels, label)
 		}
 	}
@@ -198,13 +196,4 @@ func pushTimeFamily(group config.Group, grouping []metrics.Label, now time.Time)
 		Name: pushTimeMetric, Help: "Last Unix time when a push for this grouping key succeeded.",
 		Kind: metrics.Gauge, Mode: metrics.Latest, TTL: policy.TTL, Series: []metrics.Series{series},
 	}
-}
-
-func containsString(values []string, value string) bool {
-	for _, v := range values {
-		if v == value {
-			return true
-		}
-	}
-	return false
 }

@@ -21,7 +21,7 @@ func ParseBatch(r io.Reader, limits Limits, allowDelta bool) ([]Family, int, err
 	if allowDelta {
 		policy.Counter = Delta
 	}
-	return ParsePush(body, limits, Policies{Default: policy})
+	return Parse(body, Text, limits, Policies{Default: policy}, nil)
 }
 
 var testLimits = Limits{MaxSamples: 8, MaxLabelsPerSeries: 3, MaxLabelValueBytes: 12, MaxNameBytes: 40, MaxHelpBytes: 64}
@@ -36,7 +36,7 @@ func TestParseAndExposeScalarBatch(t *testing.T) {
 		t.Fatalf("parse count = %d, error = %v", count, err)
 	}
 	var output bytes.Buffer
-	if err := WriteText(&output, batch); err != nil {
+	if err := Write(&output, batch, Text); err != nil {
 		t.Fatal(err)
 	}
 	want := "# TYPE queue_depth gauge\nqueue_depth -2\n" +
@@ -92,7 +92,7 @@ func FuzzParseScalarBatch(f *testing.F) {
 			return
 		}
 		var encoded bytes.Buffer
-		if err := WriteText(&encoded, batch); err != nil {
+		if err := Write(&encoded, batch, Text); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := ParseBatch(&encoded, testLimits, true); err != nil {
@@ -136,7 +136,7 @@ func TestParseProtobuf(t *testing.T) {
 		t.Fatalf("parse = %d families, count %d, error %v", len(batch), count, err)
 	}
 	var output bytes.Buffer
-	if err := WriteText(&output, batch); err != nil {
+	if err := Write(&output, batch, Text); err != nil {
 		t.Fatal(err)
 	}
 	want := "# HELP latency_seconds Latency.\n# TYPE latency_seconds histogram\n" +

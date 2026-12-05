@@ -27,13 +27,8 @@ func NegotiateScrape(h http.Header) Format {
 	return Text
 }
 
-// WriteText sorts and encodes a detached snapshot in the text format. Native
-// histograms are reduced to their count, sum and classic buckets.
-func WriteText(w io.Writer, snapshot []Family) error {
-	return Write(w, snapshot, Text)
-}
-
-// Write sorts and encodes a detached snapshot.
+// Write sorts and encodes a detached snapshot. The text format reduces
+// native histograms to their count, sum and classic buckets.
 func Write(w io.Writer, snapshot []Family, format Format) error {
 	writer := bufio.NewWriter(w)
 	slices.SortFunc(snapshot, func(a, b Family) int { return strings.Compare(a.Name, b.Name) })
