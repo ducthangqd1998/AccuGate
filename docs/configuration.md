@@ -66,6 +66,7 @@ Supply `Authorization: Bearer <token>` for push, scrape, discovery and reset req
 | Method and path | Authorization | Success |
 | --- | --- | --- |
 | `POST /api/v1/groups/{group}/push` | Group push token | `204` after committing the whole batch in memory. |
+| `DELETE /api/v1/groups/{group}/series?label=value` | Group push token or admin token | `200` with `{"deleted": N}` after removing the series that carry every given label. An empty value matches series without that label. At least one matcher is required. For `cumulative` families, matching sources are forgotten while their past increases stay in the total. |
 | `PUT` or `POST /pushgateway/{group}/metrics/job/{job}{/label/value}` | Group push token | `200` after committing the batch with the grouping key's labels. |
 | `DELETE /pushgateway/{group}/metrics/job/{job}{/label/value}` | Group push token or admin token | `202` after removing the grouping key's series. |
 | `GET /metrics/{group}` | Scrape token | `200` with the group's metrics, as delimited protobuf when the scraper prefers it and as text otherwise. |

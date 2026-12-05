@@ -102,27 +102,65 @@ func (s *Server) pushgatewayDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if !s.deleteSeries(w, r, cfg, name, grouping) {
+	if _, ok := s.deleteSeries(w, r, cfg, name, grouping); !ok {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// deleteMatching removes the group's series that carry every label given as
+// a query parameter, such as ?job=nightly&shard=1. An empty value matches
+// series without that label. At least one matcher is required; resetting a
+// whole group is an admin operation.
+func (s *Server) deleteMatching(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfg.Load()
+	name := r.PathValue("group")
+	group, ok := cfg.Groups[name]
+	if !ok {
+		unauthorized(w)
+		return
+	}
+	if !authorize(w, r, deleteTokens(cfg, group)...) {
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query) == 0 || len(query) > cfg.ParserLimits.MaxLabelsPerSeries {
+		http.Error(w, "give one to max_labels_per_series label matchers as query parameters", http.StatusBadRequest)
+		return
+	}
+	matchers := make([]metrics.Label, 0, len(query))
+	for labelName, values := range query {
+		value := values[0]
+		if len(values) != 1 || !metrics.LabelNameValid(labelName) || len(labelName) > cfg.ParserLimits.MaxNameBytes ||
+			len(value) > cfg.ParserLimits.MaxLabelValueBytes || !utf8.ValidString(value) {
+			http.Error(w, fmt.Sprintf("invalid matcher for label %q", labelName), http.StatusBadRequest)
+			return
+		}
+		matchers = append(matchers, metrics.Label{Name: labelName, Value: value})
+	}
+	deleted, ok := s.deleteSeries(w, r, cfg, name, matchers)
+	if !ok {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, "{\"deleted\":%d}\n", deleted)
+}
+
 // deleteSeries removes matching series under the generation lock.
-func (s *Server) deleteSeries(w http.ResponseWriter, r *http.Request, cfg *runtimeConfig, name string, matchers []metrics.Label) bool {
+func (s *Server) deleteSeries(w http.ResponseWriter, r *http.Request, cfg *runtimeConfig, name string, matchers []metrics.Label) (int, bool) {
 	s.generation.RLock()
 	defer s.generation.RUnlock()
 	if s.cfg.Load() != cfg || !s.ready.Load() {
 		http.Error(w, "delete unavailable", http.StatusServiceUnavailable)
-		return false
+		return 0, false
 	}
 	deleted, err := s.store.Delete(name, matchers)
 	if err != nil {
 		http.NotFound(w, r)
-		return false
+		return 0, false
 	}
 	s.logger.Info("series deleted", "group", name, "series", deleted)
-	return true
+	return deleted, true
 }
 
 // deleteTokens returns the credentials allowed to delete a group's series:

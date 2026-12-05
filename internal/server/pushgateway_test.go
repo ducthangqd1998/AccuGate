@@ -140,3 +140,37 @@ func TestPushgatewayGroupingKey(t *testing.T) {
 		t.Fatalf("delete must remove only the grouping key:\n%s", body)
 	}
 }
+
+func TestDeleteMatchingSeries(t *testing.T) {
+	t.Parallel()
+	s := New(pushgatewayConfig(), slog.New(slog.DiscardHandler))
+	body := "# TYPE depth gauge\ndepth{job=\"x\",shard=\"1\"} 1\ndepth{job=\"x\",shard=\"2\"} 2\ndepth{job=\"y\"} 3\n"
+	if w := serve(s, request(http.MethodPost, pushA, "token-a", body)); w.Code != http.StatusNoContent {
+		t.Fatalf("push = %d %q", w.Code, w.Body.String())
+	}
+	for query, want := range map[string]int{
+		"":                 http.StatusBadRequest,
+		"?job=x&job=y":     http.StatusBadRequest,
+		"?9job=x":          http.StatusBadRequest,
+		"?job=x&shard=%ZZ": http.StatusBadRequest,
+	} {
+		if w := serve(s, request(http.MethodDelete, "/api/v1/groups/a/series"+query, "token-a", "")); w.Code != want {
+			t.Errorf("delete %q = %d, want %d", query, w.Code, want)
+		}
+	}
+	if w := serve(s, request(http.MethodDelete, "/api/v1/groups/a/series?job=x", "token-b", "")); w.Code != http.StatusUnauthorized {
+		t.Fatalf("delete with another group's token = %d", w.Code)
+	}
+	w := serve(s, request(http.MethodDelete, "/api/v1/groups/a/series?job=x&shard=1", "token-a", ""))
+	if w.Code != http.StatusOK || w.Body.String() != "{\"deleted\":1}\n" {
+		t.Fatalf("delete = %d %q", w.Code, w.Body.String())
+	}
+	w = serve(s, request(http.MethodDelete, "/api/v1/groups/a/series?shard=", "admin-token", ""))
+	if w.Code != http.StatusOK || w.Body.String() != "{\"deleted\":1}\n" {
+		t.Fatalf("delete series without shard = %d %q", w.Code, w.Body.String())
+	}
+	scrape := serve(s, request(http.MethodGet, "/metrics/a", "read-token", "")).Body.String()
+	if !strings.Contains(scrape, `depth{job="x",shard="2"} 2`) || strings.Contains(scrape, `job="y"`) {
+		t.Fatalf("remaining series:\n%s", scrape)
+	}
+}
