@@ -44,6 +44,7 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 	}
 	s.cfg.Store(makeRuntime(cfg, nil))
 	s.mux.HandleFunc("POST /api/v1/groups/{group}/push", s.push)
+	s.mux.HandleFunc("DELETE /api/v1/groups/{group}/series", s.deleteMatching)
 	s.mux.HandleFunc("PUT /pushgateway/{group}/metrics/{grouping...}", s.pushgatewayPush)
 	s.mux.HandleFunc("POST /pushgateway/{group}/metrics/{grouping...}", s.pushgatewayPush)
 	s.mux.HandleFunc("DELETE /pushgateway/{group}/metrics/{grouping...}", s.pushgatewayDelete)
