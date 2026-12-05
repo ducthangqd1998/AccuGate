@@ -14,6 +14,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Pushgateway-compatible routes under `/pushgateway/{group}/metrics/job/...` for existing client libraries, with grouping keys, `push_time_seconds` and `DELETE`.
 - `DELETE /api/v1/groups/{group}/series?label=value` to drop finished jobs' series.
 - Basic authentication with the token as password, for clients that only support it.
+- Group scrape tokens that read only their own group.
 - Credentials with up to 16 tokens for rotation, and `*_token_file` options that are re-read on reload.
 - HTTPS with optional client certificate verification (`server.tls`); certificates rotate on reload.
 - `--reload-interval` to apply configuration, token file and certificate changes without a restart; `--version` and `accugate_build_info`.

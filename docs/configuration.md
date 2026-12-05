@@ -33,7 +33,7 @@ Pass `--config /path/to/accugate.yaml` to load a configuration file. The default
 
 ## Groups and policies
 
-Each group requires `token_env` or `token_file` pointing to its push credential. Use distinct tokens for each group, the scraper and the optional admin. Each token must be at least 16 characters of `A-Z a-z 0-9 . _ ~ + / -`, optionally followed by `=` padding. Generate production tokens with at least 32 random bytes, for example `openssl rand -hex 32`. Configuration contains variable names and file paths; secret values are loaded from the environment or the files.
+Each group requires `token_env` or `token_file` pointing to its push credential. A group can also set `scrape_token_env` or `scrape_token_file`: those tokens read only that group's `/metrics/{group}`, while the server's scrape tokens read every group, self-metrics and discovery. Use group scrape tokens when teams share one AccuGate and must not read each other's metrics. Use distinct tokens for each group, the scraper and the optional admin. Each token must be at least 16 characters of `A-Z a-z 0-9 . _ ~ + / -`, optionally followed by `=` padding. Generate production tokens with at least 32 random bytes, for example `openssl rand -hex 32`. Configuration contains variable names and file paths; secret values are loaded from the environment or the files.
 
 A credential can hold up to 16 tokens separated by commas, spaces or newlines, and accepts any of them. To rotate a token without failed pushes, add the new token, update the producers, then remove the old token. Token files are read at startup and on every reload; with `--reload-interval`, a changed token file is applied without a change to the configuration file, which suits Kubernetes Secret volumes. A relative `*_token_file` path is resolved against the configuration file's directory. Environment variables are read from the process environment, so changing them requires a restart.
 
@@ -75,7 +75,7 @@ Supply `Authorization: Bearer <token>` for push, scrape, discovery and reset req
 | `DELETE /api/v1/groups/{group}/series?label=value` | Group push token or admin token | `200` with `{"deleted": N}` after removing the series that carry every given label. An empty value matches series without that label. At least one matcher is required. For `cumulative` families, matching sources are forgotten while their past increases stay in the total. |
 | `PUT` or `POST /pushgateway/{group}/metrics/job/{job}{/label/value}` | Group push token | `200` after committing the batch with the grouping key's labels. |
 | `DELETE /pushgateway/{group}/metrics/job/{job}{/label/value}` | Group push token or admin token | `202` after removing the grouping key's series. |
-| `GET /metrics/{group}` | Scrape token | `200` with the group's metrics, as delimited protobuf when the scraper prefers it and as text otherwise. |
+| `GET /metrics/{group}` | Server or group scrape token | `200` with the group's metrics, as delimited protobuf when the scraper prefers it and as text otherwise. |
 | `GET /metrics` | Scrape token | `200` with AccuGate runtime and operation metrics, including push outcomes, series and byte usage against limits, and `accugate_group_last_push_timestamp_seconds` per group. Alert on `time() - accugate_group_last_push_timestamp_seconds` to detect jobs that stopped pushing. |
 | `GET /service-discovery` | Scrape token | `200` with Prometheus target groups as JSON when enabled. |
 | `POST /api/v1/admin/groups/{group}/reset` | Admin token | `204` after removing the group's metrics and retry keys when enabled. |
