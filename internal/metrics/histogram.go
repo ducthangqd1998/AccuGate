@@ -30,9 +30,14 @@ type Distribution struct {
 	Buckets []Bucket // Includes the final +Inf bucket.
 }
 
+// WireNames lists the sample names a family exposes, which no other family
+// in the group may use.
 func (f Family) WireNames() []string {
-	if f.Kind == Histogram {
+	switch f.Kind {
+	case Histogram:
 		return []string{f.Name, f.Name + "_bucket", f.Name + "_count", f.Name + "_sum"}
+	case Summary:
+		return []string{f.Name, f.Name + "_count", f.Name + "_sum"}
 	}
 	return []string{f.Name}
 }
@@ -54,23 +59,9 @@ func parseHistograms(body []byte, limits Limits, policies Policies, typed map[st
 		}
 	}
 
-	// Parsing the already-validated text without TYPE directives preserves
-	// every bucket, count and sum line, including repetitions.
-	var flat bytes.Buffer
-	for line := range bytes.SplitAfterSeq(body, []byte("\n")) {
-		comment := bytes.TrimLeft(line, " \t")
-		if len(comment) > 0 && comment[0] == '#' {
-			fields := bytes.Fields(comment[1:])
-			if len(fields) > 0 && bytes.Equal(fields[0], []byte("TYPE")) {
-				continue
-			}
-		}
-		flat.Write(line)
-	}
-	parser := expfmt.NewTextParser(model.LegacyValidation)
-	raw, err := parser.TextToMetricFamilies(&flat)
+	raw, err := flatFamilies(body)
 	if err != nil {
-		return nil, 0, fmt.Errorf("read histogram components: %w", err)
+		return nil, 0, err
 	}
 
 	result := make([]Family, 0, len(typed))
@@ -171,6 +162,63 @@ func addHistogramPart(entries map[string]*histogramSeries, suffix string, raw *d
 		hist.Buckets = append(hist.Buckets, Bucket{Upper: upper, Count: uint64(value)})
 	}
 	return nil
+}
+
+// flatFamilies parses already-validated text without TYPE directives. Every
+// line then becomes an untyped sample, so repeated count, sum, bucket and
+// quantile lines stay visible, and counts keep their fractional part.
+func flatFamilies(body []byte) (map[string]*dto.MetricFamily, error) {
+	var flat bytes.Buffer
+	for line := range bytes.SplitAfterSeq(body, []byte("\n")) {
+		comment := bytes.TrimLeft(line, " \t")
+		if len(comment) > 0 && comment[0] == '#' {
+			fields := bytes.Fields(comment[1:])
+			if len(fields) > 0 && bytes.Equal(fields[0], []byte("TYPE")) {
+				continue
+			}
+		}
+		flat.Write(line)
+	}
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	raw, err := parser.TextToMetricFamilies(&flat)
+	if err != nil {
+		return nil, fmt.Errorf("read metric components: %w", err)
+	}
+	return raw, nil
+}
+
+// checkSummaryText rejects text summaries whose lines the typed parser would
+// silently fold: repeated lines for one series, and fractional counts.
+func checkSummaryText(body []byte, names []string) error {
+	raw, err := flatFamilies(body)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		for _, component := range []string{name, name + "_sum", name + "_count"} {
+			seen := make(map[string]struct{})
+			for _, sample := range raw[component].GetMetric() {
+				key := labelKey(dtoLabels(sample.Label))
+				if _, duplicate := seen[key]; duplicate {
+					return fmt.Errorf("metric %q: duplicate summary line", name)
+				}
+				seen[key] = struct{}{}
+				if value := sample.GetUntyped().GetValue(); component == name+"_count" && math.Trunc(value) != value {
+					return fmt.Errorf("metric %q: summary count must be an integer", name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func dtoLabels(raw []*dto.LabelPair) []Label {
+	labels := make([]Label, 0, len(raw))
+	for _, label := range raw {
+		labels = append(labels, Label{Name: label.GetName(), Value: label.GetValue()})
+	}
+	slices.SortFunc(labels, func(a, b Label) int { return strings.Compare(a.Name, b.Name) })
+	return labels
 }
 
 func (entry *histogramSeries) validate() error {

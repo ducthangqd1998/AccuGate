@@ -1,6 +1,9 @@
 package metrics
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 type Kind uint8
 
@@ -8,6 +11,8 @@ const (
 	Counter Kind = iota + 1
 	Gauge
 	Histogram
+	Summary
+	Untyped
 )
 
 func (k Kind) String() string {
@@ -18,6 +23,10 @@ func (k Kind) String() string {
 		return "gauge"
 	case Histogram:
 		return "histogram"
+	case Summary:
+		return "summary"
+	case Untyped:
+		return "untyped"
 	}
 	return "unknown"
 }
@@ -43,11 +52,13 @@ const (
 )
 
 // Policy is the resolved behavior for one metric name. Zero modes mean
-// Reject for counters and histograms and Latest for gauges.
+// Latest for gauges and Reject for every other type.
 type Policy struct {
 	Counter    Mode
 	Histogram  Mode
 	Gauge      Mode
+	Summary    Mode
+	Untyped    Mode
 	TTL        time.Duration
 	DropLabels []string
 }
@@ -60,6 +71,10 @@ func (p Policy) ModeFor(kind Kind) Mode {
 		mode, fallback = p.Counter, Reject
 	case Histogram:
 		mode, fallback = p.Histogram, Reject
+	case Summary:
+		mode, fallback = p.Summary, Reject
+	case Untyped:
+		mode, fallback = p.Untyped, Reject
 	default:
 		mode, fallback = p.Gauge, Latest
 	}
@@ -91,9 +106,32 @@ type Series struct {
 	Labels []Label
 	// Source identifies the input series before drop_labels when it differs
 	// from Key. Cumulative mode tracks running totals per source.
-	Source string
-	Value  float64
-	Hist   *Distribution
+	Source  string
+	Value   float64
+	Hist    *Distribution
+	Summary *SummaryValue
+}
+
+// SummaryValue is a summary's count, sum and precomputed quantiles.
+type SummaryValue struct {
+	Count     uint64
+	Sum       float64
+	Quantiles []Quantile
+}
+
+type Quantile struct {
+	Quantile float64
+	Value    float64
+}
+
+// Clone returns a deep copy, or nil.
+func (s *SummaryValue) Clone() *SummaryValue {
+	if s == nil {
+		return nil
+	}
+	out := *s
+	out.Quantiles = slices.Clone(s.Quantiles)
+	return &out
 }
 
 // SourceKey returns the identity cumulative mode tracks.

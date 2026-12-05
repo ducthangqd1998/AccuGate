@@ -107,6 +107,8 @@ type aggregationYAML struct {
 	CounterMode   *string        `yaml:"counter_mode"`
 	HistogramMode *string        `yaml:"histogram_mode"`
 	GaugeMode     *string        `yaml:"gauge_mode"`
+	SummaryMode   *string        `yaml:"summary_mode"`
+	UntypedMode   *string        `yaml:"untyped_mode"`
 	TTL           *time.Duration `yaml:"ttl"`
 	DropLabels    *[]string      `yaml:"drop_labels"`
 }
@@ -301,6 +303,8 @@ func resolveAggregation(base metrics.Policy, overrides aggregationYAML) (metrics
 		{overrides.CounterMode, &base.Counter, "counter_mode", accumulatingModes},
 		{overrides.HistogramMode, &base.Histogram, "histogram_mode", accumulatingModes},
 		{overrides.GaugeMode, &base.Gauge, "gauge_mode", gaugeModes},
+		{overrides.SummaryMode, &base.Summary, "summary_mode", summaryModes},
+		{overrides.UntypedMode, &base.Untyped, "untyped_mode", untypedModes},
 	} {
 		if field.value == nil {
 			continue
@@ -332,6 +336,8 @@ func resolveAggregation(base metrics.Policy, overrides aggregationYAML) (metrics
 var (
 	accumulatingModes = []metrics.Mode{metrics.Reject, metrics.Delta, metrics.Latest, metrics.Cumulative}
 	gaugeModes        = []metrics.Mode{metrics.Latest, metrics.Sum, metrics.Min, metrics.Max}
+	summaryModes      = []metrics.Mode{metrics.Reject, metrics.Latest}
+	untypedModes      = []metrics.Mode{metrics.Reject, metrics.Latest, metrics.Sum, metrics.Min, metrics.Max}
 )
 
 func joinModes(modes []metrics.Mode) string {

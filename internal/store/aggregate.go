@@ -168,6 +168,7 @@ func aggregate(base *record, in metrics.Series, mode metrics.Mode, expires time.
 	if base == nil {
 		in.Labels = slices.Clone(in.Labels)
 		in.Hist = cloneDistribution(in.Hist)
+		in.Summary = in.Summary.Clone()
 		in.Source = ""
 		return record{Series: in, expires: expires}, state, nil
 	}
@@ -177,6 +178,7 @@ func aggregate(base *record, in metrics.Series, mode metrics.Mode, expires time.
 	case mode == metrics.Latest:
 		next.Value = in.Value
 		next.Hist = cloneDistribution(in.Hist)
+		next.Summary = in.Summary.Clone()
 	case in.Hist != nil: // Delta or Cumulative increase
 		merged := cloneDistribution(in.Hist)
 		merged.Sum += base.Hist.Sum
@@ -249,8 +251,12 @@ func valueUsage(series metrics.Series) usage {
 	for _, label := range series.Labels {
 		result.bytes += int64(len(label.Name)) + int64(len(label.Value))
 	}
-	if series.Hist != nil {
+	switch {
+	case series.Hist != nil:
 		result.series = len(series.Hist.Buckets) + 2
+		result.bytes += int64(result.series) * 16
+	case series.Summary != nil:
+		result.series = len(series.Summary.Quantiles) + 2
 		result.bytes += int64(result.series) * 16
 	}
 	return result

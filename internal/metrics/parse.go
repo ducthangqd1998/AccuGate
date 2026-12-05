@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -57,11 +58,21 @@ func ParsePush(body []byte, limits Limits, policies Policies) ([]Family, int, er
 
 	var count int
 	histograms := make(map[string]*dto.MetricFamily)
+	var summaries []string
 	for _, family := range parsed {
-		if family.GetType() == dto.MetricType_HISTOGRAM {
+		switch family.GetType() {
+		case dto.MetricType_HISTOGRAM:
 			histograms[family.GetName()] = family
-		} else {
-			count += len(family.Metric)
+		case dto.MetricType_SUMMARY:
+			summaries = append(summaries, family.GetName())
+			count += sampleCount(family)
+		default:
+			count += sampleCount(family)
+		}
+	}
+	if len(summaries) > 0 {
+		if err := checkSummaryText(body, summaries); err != nil {
+			return nil, count, err
 		}
 	}
 	batch := make([]Family, 0, len(parsed))
@@ -105,8 +116,12 @@ func normalizeFamily(raw *dto.MetricFamily, limits Limits, policy Policy) (Famil
 		kind = Counter
 	case dto.MetricType_GAUGE:
 		kind = Gauge
+	case dto.MetricType_SUMMARY:
+		kind = Summary
+	case dto.MetricType_UNTYPED:
+		kind = Untyped
 	default:
-		return Family{}, errors.New("an explicit counter, gauge or classic histogram TYPE is required")
+		return Family{}, errors.New("unsupported metric type")
 	}
 	mode, err := acceptMode(kind, policy)
 	if err != nil {
@@ -181,21 +196,63 @@ func normalizeSeries(sample *dto.Metric, kind Kind, limits Limits, dropLabels []
 	if sample.TimestampMs != nil {
 		return Series{}, errors.New("sample timestamps are unsupported")
 	}
+	series, err := normalizeLabels(sample.Label, limits, dropLabels)
+	if err != nil {
+		return Series{}, err
+	}
 	var value float64
-	if kind == Counter {
+	switch kind {
+	case Counter:
 		value = sample.GetCounter().GetValue()
 		if value < 0 {
 			return Series{}, errors.New("counter value must be non-negative")
 		}
-	} else {
+	case Untyped:
+		value = sample.GetUntyped().GetValue()
+	case Summary:
+		summary, err := normalizeSummary(sample.GetSummary(), limits)
+		series.Summary = summary
+		return series, err
+	default:
 		value = sample.GetGauge().GetValue()
 	}
 	if !finite(value) {
 		return Series{}, errors.New("sample value must be finite")
 	}
-	series, err := normalizeLabels(sample.Label, limits, dropLabels)
 	series.Value = value
-	return series, err
+	return series, nil
+}
+
+// normalizeSummary validates a summary. Quantile values may be NaN, which
+// clients report before the first observation.
+func normalizeSummary(raw *dto.Summary, limits Limits) (*SummaryValue, error) {
+	if raw == nil {
+		return nil, errors.New("summary metric has no summary value")
+	}
+	if raw.GetSampleCount() > MaxHistogramCount {
+		return nil, errors.New("summary count must be a non-negative integer in the exact float64 range")
+	}
+	if !finite(raw.GetSampleSum()) {
+		return nil, errors.New("summary sum must be finite")
+	}
+	if len(raw.Quantile) > limits.MaxBuckets {
+		return nil, errors.New("summary exceeds the quantile limit")
+	}
+	out := &SummaryValue{Count: raw.GetSampleCount(), Sum: raw.GetSampleSum(), Quantiles: make([]Quantile, 0, len(raw.Quantile))}
+	for _, q := range raw.Quantile {
+		rank, value := q.GetQuantile(), q.GetValue()
+		if !(rank >= 0 && rank <= 1) || math.IsInf(value, 0) {
+			return nil, errors.New("summary quantiles must be within [0, 1] with finite or NaN values")
+		}
+		out.Quantiles = append(out.Quantiles, Quantile{Quantile: rank, Value: value})
+	}
+	slices.SortFunc(out.Quantiles, func(a, b Quantile) int { return cmp.Compare(a.Quantile, b.Quantile) })
+	for i := 1; i < len(out.Quantiles); i++ {
+		if out.Quantiles[i-1].Quantile == out.Quantiles[i].Quantile {
+			return nil, errors.New("duplicate summary quantile")
+		}
+	}
+	return out, nil
 }
 
 func finite(value float64) bool {
