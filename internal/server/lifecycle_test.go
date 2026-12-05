@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"io"
@@ -70,8 +71,18 @@ func TestDiscoveryAndReload(t *testing.T) {
 	group.PushToken = sha256.Sum256([]byte("new-a-token"))
 	next.Groups["a"] = group
 	delete(next.Groups, "b")
+	if w := serve(s, request(http.MethodPost, pushB, "token-b", gauge)); w.Code != http.StatusNoContent {
+		t.Fatalf("group b push = %d", w.Code)
+	}
+	if err := s.store.Reset("b"); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Reload(next); err != nil {
 		t.Fatal(err)
+	}
+	metricsBody := serve(s, request(http.MethodGet, "/metrics", "read-token", "")).Body.String()
+	if strings.Contains(metricsBody, `group="b"`) || !strings.Contains(metricsBody, `accugate_group_series{group="a"} 1`) {
+		t.Fatalf("removed group still reported:\n%s", metricsBody)
 	}
 	if w := serve(s, request(http.MethodPost, pushA, "token-a", gauge)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("old credential status = %d", w.Code)
@@ -143,6 +154,11 @@ func TestGroupRateAndExpiry(t *testing.T) {
 		group.Policies.Default.TTL = time.Second
 		cfg.Groups["a"] = group
 		s := New(cfg, slog.New(slog.DiscardHandler))
+		malformed := request(http.MethodPost, pushA, "token-a", gauge)
+		malformed.Header.Set("Content-Type", "application/json")
+		if w := serve(s, malformed); w.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("malformed push = %d", w.Code)
+		}
 		for _, want := range []int{http.StatusNoContent, http.StatusTooManyRequests} {
 			if w := serve(s, request(http.MethodPost, pushA, "token-a", gauge)); w.Code != want {
 				t.Fatalf("received %d, want %d", w.Code, want)
@@ -160,4 +176,15 @@ func TestGroupRateAndExpiry(t *testing.T) {
 			t.Fatalf("rate limit did not refill: %d", w.Code)
 		}
 	})
+}
+
+func TestCanceledPushIsAnsweredExplicitly(t *testing.T) {
+	t.Parallel()
+	s := testServer()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w := serve(s, request(http.MethodPost, pushA, "token-a", gauge).WithContext(ctx))
+	if w.Code != http.StatusServiceUnavailable || s.store.ActiveSeries() != 0 {
+		t.Fatalf("canceled push = %d, active %d", w.Code, s.store.ActiveSeries())
+	}
 }

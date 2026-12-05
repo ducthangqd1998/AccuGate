@@ -31,14 +31,14 @@ func testConfig() config.Config {
 	return config.Config{
 		Server: config.Server{
 			ScrapeToken: sha256.Sum256([]byte("read-token")), MaxRequestBytes: 128,
-			MaxConcurrentPushes: 1, MaxConcurrentScrapes: 1, RequestTimeout: time.Second,
+			MaxInflightPushes: 3, MaxConcurrentPushes: 1, MaxConcurrentScrapes: 1, RequestTimeout: time.Second,
 		},
 		GlobalLimits: store.Limits{MaxSeries: 2, MaxBytes: 2048},
 		ParserLimits: metrics.Limits{MaxSamples: 8, MaxLabelsPerSeries: 4, MaxLabelValueBytes: 64, MaxNameBytes: 64, MaxHelpBytes: 64},
 		Groups: map[string]config.Group{
-			"a": {PushToken: sha256.Sum256([]byte("token-a")), Limits: groupLimit,
+			"a": {PushToken: sha256.Sum256([]byte("token-a")), Limits: groupLimit, MaxInflightPushes: 1,
 				Policies: metrics.Policies{Default: metrics.Policy{CounterDelta: true}}},
-			"b": {PushToken: sha256.Sum256([]byte("token-b")), Limits: groupLimit},
+			"b": {PushToken: sha256.Sum256([]byte("token-b")), Limits: groupLimit, MaxInflightPushes: 2},
 		},
 	}
 }
@@ -74,7 +74,11 @@ func TestPushScrapeAndRestart(t *testing.T) {
 		t.Fatalf("scrape = %d %q, headers %v", w.Code, w.Body.String(), w.Header())
 	}
 	w = serve(s, request(http.MethodGet, "/metrics", "read-token", ""))
-	for _, line := range []string{`accugate_push_requests_total{result="accepted"} 3`, "accugate_active_series 1"} {
+	for _, line := range []string{
+		`accugate_push_requests_total{group="a",result="accepted"} 3`, "accugate_active_series 1",
+		`accugate_group_series{group="a"} 1`, `accugate_group_series{group="b"} 0`,
+		`accugate_group_series_limit{group="a"} 1`, `accugate_group_state_bytes_limit{group="b"} 1024`,
+	} {
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), line) {
 			t.Fatalf("missing self metric %q (status %d)", line, w.Code)
 		}
@@ -115,7 +119,8 @@ func TestRejectionsLeaveStateUnchanged(t *testing.T) {
 		{"read token cannot write", request(http.MethodPost, pushA, "read-token", gauge), http.StatusUnauthorized},
 		{"push token cannot read", request(http.MethodGet, "/metrics/a", "token-a", ""), http.StatusUnauthorized},
 		{"missing read token", request(http.MethodGet, "/metrics", "", ""), http.StatusUnauthorized},
-		{"unknown group", request(http.MethodPost, "/api/v1/groups/nope/push", "token-a", gauge), http.StatusNotFound},
+		{"unknown group looks unauthorized", request(http.MethodPost, "/api/v1/groups/nope/push", "token-a", gauge), http.StatusUnauthorized},
+		{"unknown group without token", request(http.MethodPost, "/api/v1/groups/nope/push", "", gauge), http.StatusUnauthorized},
 		{"unsupported content type", wrongMedia, http.StatusUnsupportedMediaType},
 		{"unsupported encoding", gzip, http.StatusUnsupportedMediaType},
 		{"known oversized body", request(http.MethodPost, pushA, "token-a", strings.Repeat("x", 129)), http.StatusRequestEntityTooLarge},
@@ -175,24 +180,88 @@ func TestSharedScrapeAdmissionAndSlowScrape(t *testing.T) {
 	})
 }
 
-func TestPushAdmissionPrecedesCommit(t *testing.T) {
+// slowPush starts a push to group a whose body stays open until the returned
+// writer is closed.
+func slowPush(s *Server, path, token string) (*io.PipeWriter, <-chan *httptest.ResponseRecorder) {
+	r := request(http.MethodPost, path, token, "")
+	pipe, writer := io.Pipe()
+	r.Body, r.ContentLength = pipe, -1
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- serve(s, r) }()
+	return writer, done
+}
+
+func TestSlowBodyOnlyExhaustsItsGroup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := testServer()
-		r := request(http.MethodPost, pushA, "token-a", "")
-		pipe, writer := io.Pipe()
-		r.Body, r.ContentLength = pipe, -1
-		done := make(chan *httptest.ResponseRecorder, 1)
-		go func() { done <- serve(s, r) }()
+		writer, done := slowPush(s, pushA, "token-a")
 		synctest.Wait()
-		w := serve(s, request(http.MethodPost, pushB, "token-b", gauge))
-		if w.Code != http.StatusServiceUnavailable || s.store.ActiveSeries() != 0 {
-			t.Errorf("overload status = %d, active series = %d", w.Code, s.store.ActiveSeries())
+		if w := serve(s, request(http.MethodPost, pushA, "token-a", gauge)); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("second push to the busy group = %d", w.Code)
+		}
+		if w := serve(s, request(http.MethodPost, pushB, "token-b", gauge)); w.Code != http.StatusNoContent {
+			t.Errorf("other group push while a body is slow = %d %q", w.Code, w.Body.String())
 		}
 		if err := writer.Close(); err != nil {
 			t.Fatal(err)
 		}
 		if w := <-done; w.Code != http.StatusBadRequest {
 			t.Fatalf("empty push = %d", w.Code)
+		}
+		if w := serve(s, request(http.MethodPost, pushA, "token-a", gauge)); w.Code != http.StatusNoContent {
+			t.Fatalf("group slot was not released: %d", w.Code)
+		}
+	})
+}
+
+func TestServerAdmissionPrecedesCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := testServer()
+		var writers []*io.PipeWriter
+		var results []<-chan *httptest.ResponseRecorder
+		for _, push := range []struct{ path, token string }{{pushA, "token-a"}, {pushB, "token-b"}, {pushB, "token-b"}} {
+			writer, done := slowPush(s, push.path, push.token)
+			writers, results = append(writers, writer), append(results, done)
+		}
+		synctest.Wait()
+		cfg := testConfig()
+		cfg.Groups["c"] = config.Group{PushToken: sha256.Sum256([]byte("token-c")), Limits: cfg.Groups["b"].Limits}
+		if err := s.Reload(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if w := serve(s, request(http.MethodPost, "/api/v1/groups/c/push", "token-c", gauge)); w.Code != http.StatusServiceUnavailable || s.store.ActiveSeries() != 0 {
+			t.Errorf("full server admission = %d, active series %d", w.Code, s.store.ActiveSeries())
+		}
+		for i, writer := range writers {
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if w := <-results[i]; w.Code != http.StatusBadRequest {
+				t.Fatalf("empty push %d = %d", i, w.Code)
+			}
+		}
+	})
+}
+
+func TestPushWaitsForWorkSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := testServer()
+		s.workSlots <- struct{}{} // another push is parsing and committing
+		done := make(chan int, 1)
+		go func() { done <- serve(s, request(http.MethodPost, pushA, "token-a", gauge)).Code }()
+		synctest.Wait()
+		<-s.workSlots
+		if code := <-done; code != http.StatusNoContent {
+			t.Fatalf("push after waiting = %d", code)
+		}
+
+		s.workSlots <- struct{}{}
+		start := time.Now()
+		if w := serve(s, request(http.MethodPost, pushB, "token-b", gauge)); w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("push past the request deadline = %d", w.Code)
+		}
+		if waited := time.Since(start); waited != time.Second {
+			t.Fatalf("waited %v, want the request timeout", waited)
 		}
 	})
 }

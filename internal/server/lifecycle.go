@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ducthangqd1998/AccuGate/internal/config"
@@ -20,15 +21,44 @@ var errConfigChanged = errors.New("configuration changed, retry with current set
 type runtimeConfig struct {
 	config.Config
 	rates     map[string]*requestLimiter
+	admission map[string]*groupAdmission
 	hasExpiry bool
+}
+
+// groupAdmission counts a group's admitted pushes. A counter survives reloads
+// that keep the group, so in-flight pushes still count against a new cap.
+type groupAdmission struct {
+	inflight atomic.Int64
+}
+
+func (a *groupAdmission) acquire(limit int) bool {
+	if limit <= 0 {
+		a.inflight.Add(1)
+		return true
+	}
+	if a.inflight.Add(1) > int64(limit) {
+		a.inflight.Add(-1)
+		return false
+	}
+	return true
+}
+
+func (a *groupAdmission) release() {
+	a.inflight.Add(-1)
 }
 
 func makeRuntime(cfg config.Config, previous *runtimeConfig) *runtimeConfig {
 	result := &runtimeConfig{
 		Config: cfg, rates: make(map[string]*requestLimiter),
+		admission: make(map[string]*groupAdmission, len(cfg.Groups)),
 		hasExpiry: cfg.Server.IdempotencyTTL > 0,
 	}
 	for name, group := range cfg.Groups {
+		if previous != nil && previous.admission[name] != nil {
+			result.admission[name] = previous.admission[name]
+		} else {
+			result.admission[name] = &groupAdmission{}
+		}
 		result.hasExpiry = result.hasExpiry || group.Policies.Default.TTL > 0
 		for _, policy := range group.Policies.Rules {
 			result.hasExpiry = result.hasExpiry || policy.TTL > 0
@@ -60,6 +90,7 @@ func (s *Server) Reload(next config.Config) error {
 	defer s.generation.Unlock()
 	old := s.cfg.Load()
 	if next.Server.Listen != old.Server.Listen || next.Server.RequestTimeout != old.Server.RequestTimeout ||
+		next.Server.MaxInflightPushes != old.Server.MaxInflightPushes ||
 		next.Server.MaxConcurrentPushes != old.Server.MaxConcurrentPushes ||
 		next.Server.MaxConcurrentScrapes != old.Server.MaxConcurrentScrapes {
 		return errors.New("listener, timeout and concurrency changes require a restart")
@@ -87,6 +118,11 @@ func (s *Server) Reload(next config.Config) error {
 		return err
 	}
 	s.cfg.Store(makeRuntime(next, old))
+	for name := range old.Groups {
+		if _, kept := next.Groups[name]; !kept {
+			s.telemetry.ForgetGroup(name)
+		}
+	}
 	return nil
 }
 
@@ -195,6 +231,8 @@ func (s *Server) commit(ctx context.Context, cfg *runtimeConfig, name string, ba
 func rejectPush(w http.ResponseWriter, err error) string {
 	switch {
 	case errors.Is(err, context.Canceled):
+		// The client is usually gone; still answer explicitly instead of an implicit 200.
+		http.Error(w, "request canceled before commit", http.StatusServiceUnavailable)
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, errConfigChanged):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
