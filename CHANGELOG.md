@@ -4,6 +4,8 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-06
+
 ### Added
 
 - Aggregation modes per group and metric: `counter_mode` and `histogram_mode` accept `reject`, `delta`, `latest` and `cumulative`; `gauge_mode` accepts `latest`, `sum`, `min` and `max`. `cumulative` turns running totals from many producers into one total, with reset detection per source.
@@ -23,14 +25,12 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - `--reload-interval` to apply configuration, token file and certificate changes without a restart; `--version` and `accugate_build_info`.
 - A Go memory limit derived from the container memory limit (`--memory-limit-ratio`).
 - Per-group push admission (`max_inflight_pushes`), usage and limit gauges, and `accugate_group_last_push_timestamp_seconds`.
-- Helm chart options for TLS, mounted token files, a ServiceMonitor, a NetworkPolicy, a ServiceAccount and scheduling.
-- Release workflow publishing binaries, a multi-architecture image and the chart to GHCR.
+- Release workflow publishing binaries and a multi-architecture image to GHCR. The Helm chart is published from [ducthangqd1998/charts](https://github.com/ducthangqd1998/charts/tree/master/charts/accugate).
 
 ### Changed
 
 - The store locks each group separately, so a busy group no longer delays pushes to others.
 - Expired series and cumulative sources are reclaimed early and stop constraining new pushes.
-- The Helm chart mounts the configuration at `/etc/accugate/config` and rolls the Pod only for startup settings.
 
 ### Security
 
@@ -41,4 +41,3 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 
 - Tokens must be at least 16 characters.
 - `accugate_push_requests_total` has a `group` label.
-- Helm values require `reloadInterval`, `tls`, `service`, `serviceAccount`, `serviceMonitor` and `networkPolicy`; strict custom values files must add them.
