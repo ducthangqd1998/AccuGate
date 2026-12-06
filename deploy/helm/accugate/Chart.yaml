@@ -1,6 +1,0 @@
-apiVersion: v2
-name: accugate
-description: In-memory Prometheus metric aggregation for short-lived jobs
-type: application
-version: 0.1.0
-appVersion: "0.1.0"

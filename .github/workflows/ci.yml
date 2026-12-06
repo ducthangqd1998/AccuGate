@@ -42,21 +42,6 @@ jobs:
         run: |
           ./accugate --check-config --config examples/accugate.yaml
           ./accugate --check-config --config examples/p1.yaml
-      - name: Lint and render chart
-        env:
-          BATCH_TOKEN: ci-batch-example
-          SCRAPE_TOKEN: ci-scrape-example
-        run: |
-          helm lint deploy/helm/accugate
-          helm template accugate deploy/helm/accugate >/dev/null
-          helm template accugate deploy/helm/accugate \
-            --set serviceMonitor.enabled=true --set networkPolicy.enabled=true \
-            --set tls.enabled=true --set tls.secretName=accugate-tls --set tls.clientAuth=require \
-            --set existingSecretMountPath=/etc/accugate/secrets --set serviceAccount.create=true >/dev/null
-          # The rendered configuration must pass the gateway's own check.
-          helm template accugate deploy/helm/accugate --show-only templates/configmap.yaml \
-            | sed -n '/accugate.yaml: |/,$p' | tail -n +2 | sed 's/^    //' > "$RUNNER_TEMP/chart.yaml"
-          ./accugate --check-config --config "$RUNNER_TEMP/chart.yaml"
 
   lint:
     runs-on: ubuntu-24.04
