@@ -27,12 +27,29 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
       - name: Resolve release names
+        env:
+          # Optional Docker Hub mirror, for example "myuser/accugate". Set the
+          # DOCKERHUB_REPOSITORY and DOCKERHUB_USERNAME repository variables and
+          # the DOCKERHUB_TOKEN secret to enable it.
+          DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
         run: |
           version="${GITHUB_REF_NAME}"
           owner="${GITHUB_REPOSITORY_OWNER,,}"
+          images=("ghcr.io/${owner}/accugate")
+          if [ -n "${DOCKERHUB_REPOSITORY}" ]; then
+            images+=("docker.io/${DOCKERHUB_REPOSITORY}")
+          fi
+          # Every image gets vX.Y.Z and X.Y.Z; a final release also moves latest.
+          tags=""
+          for image in "${images[@]}"; do
+            tags+="${image}:${version}"$'\n'"${image}:${version#v}"$'\n'
+            case "$version" in *-*) ;; *) tags+="${image}:latest"$'\n' ;; esac
+          done
           {
             echo "VERSION=${version}"
-            echo "IMAGE=ghcr.io/${owner}/accugate"
+            echo "IMAGE_TAGS<<IMAGE_TAGS_EOF"
+            printf '%s' "$tags"
+            echo "IMAGE_TAGS_EOF"
           } >> "$GITHUB_ENV"
       - name: Extract release notes
         run: |
@@ -70,6 +87,11 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: vars.DOCKERHUB_REPOSITORY != ''
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build and push image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -81,7 +103,7 @@ jobs:
           build-args: |
             VERSION=${{ env.VERSION }}
             REVISION=${{ github.sha }}
-          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          tags: ${{ env.IMAGE_TAGS }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
