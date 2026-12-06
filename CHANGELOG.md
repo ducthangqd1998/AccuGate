@@ -25,7 +25,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - `--reload-interval` to apply configuration, token file and certificate changes without a restart; `--version` and `accugate_build_info`.
 - A Go memory limit derived from the container memory limit (`--memory-limit-ratio`).
 - Per-group push admission (`max_inflight_pushes`), usage and limit gauges, and `accugate_group_last_push_timestamp_seconds`.
-- Release workflow publishing binaries and a multi-architecture image to GHCR. The Helm chart is published from [ducthangqd1998/charts](https://github.com/ducthangqd1998/charts/tree/master/charts/accugate).
+- Release workflow publishing binaries and a multi-architecture image to GHCR, tagged `vX.Y.Z`, `X.Y.Z` and `latest`, with an optional Docker Hub mirror. The Helm chart is published from [ducthangqd1998/charts](https://github.com/ducthangqd1998/charts/tree/master/charts/accugate).
 
 ### Changed
 

@@ -59,7 +59,7 @@ A timeout or lost response can occur after commit. To retry safely within a conf
 
 ## Container and Helm
 
-Release images are published as `ghcr.io/ducthangqd1998/accugate:vX.Y.Z` for `linux/amd64` and `linux/arm64`. To build one locally:
+Release images are published to `ghcr.io/ducthangqd1998/accugate` for `linux/amd64` and `linux/arm64`, tagged `vX.Y.Z`, `X.Y.Z` and `latest`. To build one locally:
 
 ```sh
 docker build -t accugate:dev .
