@@ -70,6 +70,8 @@ type Policy struct {
 	// MaxSeries caps the exported series of one metric, counted like the
 	// group's max_series. Zero means only the group limit applies.
 	MaxSeries int
+	// Relabel is the group's relabel rules, set by Policies.For.
+	Relabel []RelabelRule
 }
 
 // ModeFor returns the effective mode for a metric type.
@@ -97,14 +99,18 @@ func (p Policy) ModeFor(kind Kind) Mode {
 type Policies struct {
 	Default Policy
 	Rules   map[string]Policy
+	// Relabel rules apply to every sample of the group.
+	Relabel []RelabelRule
 }
 
 // For returns the policy that applies to the metric name.
 func (p Policies) For(name string) Policy {
-	if rule, ok := p.Rules[name]; ok {
-		return rule
+	policy, ok := p.Rules[name]
+	if !ok {
+		policy = p.Default
 	}
-	return p.Default
+	policy.Relabel = p.Relabel
+	return policy
 }
 
 // Label is a label name and value.

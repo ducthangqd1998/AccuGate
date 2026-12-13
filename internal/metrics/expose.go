@@ -8,11 +8,10 @@ import (
 	"slices"
 	"strings"
 
-	"google.golang.org/protobuf/encoding/protodelim"
-
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+	"google.golang.org/protobuf/encoding/protodelim"
 )
 
 // ProtobufContentType is the delimited protobuf scrape format, which carries

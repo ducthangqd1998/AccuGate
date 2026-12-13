@@ -44,6 +44,12 @@ func parseProtobuf(body []byte, limits Limits, policies Policies, grouping []Lab
 		}
 		families = append(families, raw)
 	}
+	return normalizeFamilies(families, count, limits, policies)
+}
+
+// normalizeFamilies validates decoded protobuf families under the group's
+// policies. count is the number of input samples, reported with any error.
+func normalizeFamilies(families []*dto.MetricFamily, count int, limits Limits, policies Policies) ([]Family, int, error) {
 	if count == 0 {
 		return nil, 0, errors.New("batch contains no samples")
 	}
@@ -58,6 +64,9 @@ func parseProtobuf(body []byte, limits Limits, policies Policies, grouping []Lab
 		}
 		if err != nil {
 			return nil, count, fmt.Errorf("metric %q: %w", raw.GetName(), err)
+		}
+		if len(family.Series) == 0 {
+			continue // relabeling dropped every sample
 		}
 		batch = append(batch, family)
 	}
@@ -98,7 +107,10 @@ func protobufHistogram(raw *dto.MetricFamily, limits Limits, policy Policy) (Fam
 		Series: make([]Series, 0, len(raw.Metric))}
 	seen := newSeriesSet(mode, len(raw.Metric))
 	for _, metric := range raw.Metric {
-		series, err := protobufHistogramSeries(metric, limits, policy.DropLabels)
+		series, err := protobufHistogramSeries(metric, limits, labelRulesOf(name, policy))
+		if errors.Is(err, errDropped) {
+			continue
+		}
 		if err != nil {
 			return Family{}, err
 		}
@@ -110,7 +122,7 @@ func protobufHistogram(raw *dto.MetricFamily, limits Limits, policy Policy) (Fam
 	return family, nil
 }
 
-func protobufHistogramSeries(metric *dto.Metric, limits Limits, drop []string) (Series, error) {
+func protobufHistogramSeries(metric *dto.Metric, limits Limits, rules labelRules) (Series, error) {
 	if metric.TimestampMs != nil {
 		return Series{}, errors.New("sample timestamps are unsupported")
 	}
@@ -126,7 +138,7 @@ func protobufHistogramSeries(metric *dto.Metric, limits Limits, drop []string) (
 			return Series{}, errors.New("histogram labels must not include le")
 		}
 	}
-	series, err := normalizeLabels(metric.Label, limits, drop)
+	series, err := normalizeLabels(metric.Label, limits, rules)
 	if err != nil {
 		return Series{}, err
 	}

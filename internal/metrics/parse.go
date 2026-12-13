@@ -39,6 +39,8 @@ const (
 	Text Format = iota
 	// Protobuf is length-delimited io.prometheus.client.MetricFamily messages.
 	Protobuf
+	// OTLP is an OpenTelemetry ExportMetricsServiceRequest in protobuf.
+	OTLP
 )
 
 // Parse returns normalized families and the number of parsed samples,
@@ -46,8 +48,11 @@ const (
 // set on every sample before drop_labels apply, replacing pushed labels of
 // the same name, as the Pushgateway does with its grouping key.
 func Parse(body []byte, format Format, limits Limits, policies Policies, grouping []Label) ([]Family, int, error) {
-	if format == Protobuf {
+	switch format {
+	case Protobuf:
 		return parseProtobuf(body, limits, policies, grouping)
+	case OTLP:
+		return parseOTLP(body, limits, policies)
 	}
 	return parseText(body, limits, policies, grouping)
 }
@@ -108,6 +113,9 @@ func parseText(body []byte, limits Limits, policies Policies, grouping []Label) 
 		if err != nil {
 			return nil, count, fmt.Errorf("metric %q: %w", raw.GetName(), err)
 		}
+		if len(family.Series) == 0 {
+			continue // relabeling dropped every sample
+		}
 		batch = append(batch, family)
 	}
 	return batch, count, nil
@@ -143,7 +151,10 @@ func normalizeFamily(raw *dto.MetricFamily, limits Limits, policy Policy) (Famil
 	}
 	seen := newSeriesSet(mode, len(raw.Metric))
 	for _, sample := range raw.Metric {
-		series, err := normalizeSeries(sample, kind, limits, policy.DropLabels)
+		series, err := normalizeSeries(sample, kind, limits, labelRulesOf(name, policy))
+		if errors.Is(err, errDropped) {
+			continue
+		}
 		if err != nil {
 			return Family{}, err
 		}
@@ -201,11 +212,11 @@ func validateMetadata(name, help string, limits Limits) error {
 	return nil
 }
 
-func normalizeSeries(sample *dto.Metric, kind Kind, limits Limits, dropLabels []string) (Series, error) {
+func normalizeSeries(sample *dto.Metric, kind Kind, limits Limits, rules labelRules) (Series, error) {
 	if sample.TimestampMs != nil {
 		return Series{}, errors.New("sample timestamps are unsupported")
 	}
-	series, err := normalizeLabels(sample.Label, limits, dropLabels)
+	series, err := normalizeLabels(sample.Label, limits, rules)
 	if err != nil {
 		return Series{}, err
 	}
@@ -268,12 +279,28 @@ func finite(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }
 
-func normalizeLabels(rawLabels []*dto.LabelPair, limits Limits, dropLabels []string) (Series, error) {
+// labelRules are the label transformations of one family's samples.
+type labelRules struct {
+	family  string
+	relabel []RelabelRule
+	drop    []string
+}
+
+func labelRulesOf(family string, policy Policy) labelRules {
+	return labelRules{family: family, relabel: policy.Relabel, drop: policy.DropLabels}
+}
+
+// errDropped reports a sample a relabel rule removed; callers skip it.
+var errDropped = errors.New("sample dropped by relabeling")
+
+// normalizeLabels validates a sample's labels and derives its identities:
+// relabel rules run first, then the source key is taken, then drop_labels
+// remove labels from the exported series.
+func normalizeLabels(rawLabels []*dto.LabelPair, limits Limits, rules labelRules) (Series, error) {
 	if len(rawLabels) > limits.MaxLabelsPerSeries {
 		return Series{}, errors.New("sample exceeds the label limit")
 	}
 	labels := make([]Label, 0, len(rawLabels))
-	dropped := false
 	for _, raw := range rawLabels {
 		name, value := raw.GetName(), raw.GetValue()
 		if len(name) > limits.MaxNameBytes || !limits.LabelNameValid(name) {
@@ -282,26 +309,34 @@ func normalizeLabels(rawLabels []*dto.LabelPair, limits Limits, dropLabels []str
 		if len(value) > limits.MaxLabelValueBytes || !utf8.ValidString(value) {
 			return Series{}, errors.New("invalid or oversized label value")
 		}
-		if value == "" {
-			continue
+		if value != "" {
+			labels = append(labels, Label{Name: name, Value: value})
 		}
-		if slices.Contains(dropLabels, name) {
-			dropped = true
-			continue
-		}
-		labels = append(labels, Label{Name: name, Value: value})
 	}
-	slices.SortFunc(labels, func(a, b Label) int { return strings.Compare(a.Name, b.Name) })
-	series := Series{Key: labelKey(labels), Labels: labels}
-	if dropped {
-		source := make([]Label, 0, len(rawLabels))
-		for _, raw := range rawLabels {
-			if raw.GetValue() != "" {
-				source = append(source, Label{Name: raw.GetName(), Value: raw.GetValue()})
+	if len(rules.relabel) > 0 {
+		var keep bool
+		if labels, keep = relabel(rules.relabel, rules.family, labels); !keep {
+			return Series{}, errDropped
+		}
+		if len(labels) > limits.MaxLabelsPerSeries {
+			return Series{}, errors.New("relabeled sample exceeds the label limit")
+		}
+		for _, label := range labels {
+			if len(label.Value) > limits.MaxLabelValueBytes {
+				return Series{}, errors.New("relabeled label value exceeds the byte limit")
 			}
 		}
-		slices.SortFunc(source, func(a, b Label) int { return strings.Compare(a.Name, b.Name) })
-		series.Source = labelKey(source)
+	}
+	slices.SortFunc(labels, func(a, b Label) int { return strings.Compare(a.Name, b.Name) })
+	kept := make([]Label, 0, len(labels))
+	for _, label := range labels {
+		if !slices.Contains(rules.drop, label.Name) {
+			kept = append(kept, label)
+		}
+	}
+	series := Series{Key: labelKey(kept), Labels: kept}
+	if len(kept) != len(labels) {
+		series.Source = labelKey(labels)
 	}
 	return series, nil
 }

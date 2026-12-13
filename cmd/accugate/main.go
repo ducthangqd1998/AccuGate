@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -73,6 +74,22 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 		return err
 	}
 	handler := server.New(cfg, logger)
+	snapshotPath := cfg.Storage.SnapshotPath
+	if snapshotPath != "" {
+		// Restore before listening, so the server never serves partial state.
+		if err := server.CheckSnapshotDir(snapshotPath); err != nil {
+			return err
+		}
+		if _, err := os.Stat(snapshotPath); errors.Is(err, fs.ErrNotExist) {
+			logger.Info("no snapshot yet; starting empty", "path", snapshotPath)
+		} else {
+			restored, err := handler.RestoreSnapshot(snapshotPath)
+			if err != nil {
+				return err
+			}
+			logger.Info("snapshot restored", "path", snapshotPath, "series", restored)
+		}
+	}
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
@@ -96,19 +113,21 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 		go func() { done <- httpServer.Serve(listener) }()
 	}
 
-	watcher := configWatcher{path: *path, seen: cfg.Digest, handler: handler, logger: logger}
+	watcher := configWatcher{path: *path, applied: cfg.Digest, tried: cfg.Digest, handler: handler, logger: logger}
 	var poll <-chan time.Time
 	if *reloadInterval > 0 {
 		ticker := time.NewTicker(*reloadInterval)
 		defer ticker.Stop()
 		poll = ticker.C
 	}
+	snapshots := startSnapshots(ctx, handler, cfg.Storage, logger)
 	sweep := time.NewTicker(time.Second)
 	defer sweep.Stop()
 	for {
 		select {
 		case err := <-done:
-			return fmt.Errorf("serve HTTP: %w", err)
+			handler.BeginShutdown()
+			return errors.Join(fmt.Errorf("serve HTTP: %w", err), finishSnapshots(ctx, handler, snapshots, logger))
 		case <-sweep.C:
 			handler.Expire(time.Now())
 		case <-reload:
@@ -117,41 +136,141 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 			watcher.reload(false)
 		case <-ctx.Done():
 			handler.BeginShutdown()
-			return shutdownHTTP(ctx, httpServer, done)
+			err := shutdownHTTP(ctx, httpServer, done)
+			return errors.Join(err, finishSnapshots(ctx, handler, snapshots, logger))
 		}
 	}
+}
+
+// finishSnapshots stops periodic snapshots and writes the final one once no
+// push can commit, so it holds every acknowledged push. If a push is still
+// running after the wait, for example because the HTTP server was closed on
+// a shutdown timeout, the snapshot is written anyway and the gap is logged.
+func finishSnapshots(ctx context.Context, handler *server.Server, snapshots *snapshotLoop, logger *slog.Logger) error {
+	snapshots.stop()
+	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := handler.DrainPushes(drain); err != nil {
+		logger.Warn("pushes still running at shutdown; the final snapshot may miss them", "error", err)
+	}
+	return snapshots.final()
+}
+
+// snapshotLoop writes periodic snapshots in its own goroutine, so disk I/O
+// never delays signal handling, reloads or expiry sweeps.
+type snapshotLoop struct {
+	handler *server.Server
+	storage config.Storage
+	logger  *slog.Logger
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+func startSnapshots(ctx context.Context, handler *server.Server, storage config.Storage, logger *slog.Logger) *snapshotLoop {
+	loop := &snapshotLoop{handler: handler, storage: storage, logger: logger, done: make(chan struct{})}
+	if storage.SnapshotPath == "" {
+		close(loop.done)
+		loop.cancel = func() {}
+		return loop
+	}
+	ctx, loop.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	go func() {
+		defer close(loop.done)
+		ticker := time.NewTicker(storage.SnapshotInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := handler.SaveSnapshot(storage.SnapshotPath); err != nil {
+					logger.Error("snapshot write failed; the previous snapshot is kept", "error", err)
+				}
+			}
+		}
+	}()
+	return loop
+}
+
+// stop ends periodic writes and waits for one in progress to finish.
+func (l *snapshotLoop) stop() {
+	l.cancel()
+	<-l.done
+}
+
+// final writes the shutdown snapshot when configured.
+func (l *snapshotLoop) final() error {
+	if l.storage.SnapshotPath == "" || !l.storage.SnapshotOnShutdown {
+		return nil
+	}
+	if err := l.handler.SaveSnapshot(l.storage.SnapshotPath); err != nil {
+		return fmt.Errorf("final snapshot: %w", err)
+	}
+	l.logger.Info("snapshot written", "path", l.storage.SnapshotPath)
+	return nil
 }
 
 // configWatcher applies changes to the configuration file and the token
 // files it names. Polling compares content digests, which also detects the
 // atomic symlink swap of a Kubernetes ConfigMap or Secret volume. A rejected
-// configuration is reported once until its error or content changes.
+// configuration is reported once until its error or content changes. A
+// configuration rejected only because of live data, such as quotas below
+// current usage, is retried at each poll, so it applies once that data
+// expires or is deleted.
 type configWatcher struct {
-	path     string
-	seen     [sha256.Size]byte // digest of the last configuration tried
-	rejected string            // error of the last rejected load
-	handler  *server.Server
-	logger   *slog.Logger
+	path    string
+	applied [sha256.Size]byte // digest of the running configuration
+	tried   [sha256.Size]byte // digest of the last configuration passed to Reload
+	failed  error             // error of the last attempt, nil after a success
+	retry   bool              // the last Reload failure may clear without a file change
+	handler *server.Server
+	logger  *slog.Logger
 }
 
 func (c *configWatcher) reload(forced bool) {
 	next, err := config.Load(c.path)
 	if err != nil {
-		if forced || err.Error() != c.rejected {
+		if forced || c.failed == nil || err.Error() != c.failed.Error() {
+			c.reject(err)
+		}
+		// retry still describes the last Reload: if the file returns to that
+		// configuration, it is retried as before.
+		return
+	}
+	if !forced && next.Digest == c.applied {
+		if c.failed != nil {
+			// The file is back to the running configuration.
+			c.failed, c.retry = nil, false
+			c.handler.ObserveReload(nil)
+			c.logger.Info("configuration file matches the running configuration again")
+		}
+		return
+	}
+	if !forced && next.Digest == c.tried && c.failed != nil && !c.retry {
+		return
+	}
+	c.tried = next.Digest
+	if err := c.handler.Reload(next); err != nil {
+		// Every Reload call is an attempt, so it is counted; a repeated
+		// error is logged only once.
+		repeated := c.failed != nil && err.Error() == c.failed.Error()
+		c.failed = err
+		c.retry = !errors.Is(err, server.ErrRestartRequired)
+		c.handler.ObserveReload(err)
+		if forced || !repeated {
 			c.logger.Warn("configuration reload rejected", "error", err)
 		}
-		c.rejected = err.Error()
 		return
 	}
-	if !forced && next.Digest == c.seen {
-		return
-	}
-	c.seen, c.rejected = next.Digest, ""
-	if err := c.handler.Reload(next); err != nil {
-		c.logger.Warn("configuration reload rejected", "error", err)
-		return
-	}
+	c.applied, c.failed, c.retry = next.Digest, nil, false
+	c.handler.ObserveReload(nil)
 	c.logger.Info("configuration reloaded", "groups", len(next.Groups))
+}
+
+func (c *configWatcher) reject(err error) {
+	c.failed = err
+	c.handler.ObserveReload(err)
+	c.logger.Warn("configuration reload rejected", "error", err)
 }
 
 func shutdownHTTP(ctx context.Context, httpServer *http.Server, done <-chan error) error {

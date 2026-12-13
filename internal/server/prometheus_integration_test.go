@@ -27,14 +27,6 @@ import (
 )
 
 func TestPrometheusScrape(t *testing.T) {
-	binary := os.Getenv("PROMETHEUS_BIN")
-	if binary == "" {
-		binary = "prometheus"
-	}
-	resolved, err := exec.LookPath(binary)
-	if err != nil {
-		t.Fatalf("set PROMETHEUS_BIN to a Prometheus binary: %v", err)
-	}
 	fixture := httptest.NewUnstartedServer(nil)
 	cfg := testConfig()
 	cfg.Server.DiscoveryAddress = fixture.Listener.Addr().String()
@@ -128,6 +120,44 @@ scrape_configs:
         authorization:
           credentials: read-token
 `, fixture.Listener.Addr().String(), fixture.Listener.Addr().String(), fixture.Listener.Addr().String(), fixture.URL+"/service-discovery")
+	ctx, client, endpoint := startPrometheus(t, promConfig)
+	deadline := time.Now().Add(12 * time.Second)
+	var last string
+	for time.Now().Before(deadline) {
+		static, staticErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`depth{job=~"a|b"}`))
+		discovered, sdErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`depth{job="discover"}`))
+		hist, histErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`h_count{job="discover"}`))
+		// The native histogram is ingested as one native series: its count
+		// is only available through histogram_count.
+		native, nativeErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`histogram_count(nh{job="native"})`))
+		grouped, groupedErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`pg_depth{job="nightly"}`))
+		// Prometheus 3 asks for UTF-8 names, so the dotted name arrives intact.
+		dottedValues, dottedErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`{"app.queue.depth", job="a"}`))
+		if staticErr == nil && sdErr == nil && histErr == nil && nativeErr == nil && groupedErr == nil && dottedErr == nil &&
+			len(static) == 2 && static["a"] == "5" && static["b"] == "10" &&
+			len(discovered) == 2 && discovered["a"] == "5" && discovered["b"] == "10" &&
+			len(hist) == 1 && hist["a"] == "4" && native["a"] == "6" && grouped["a"] == "7" && dottedValues["a"] == "9" {
+			return
+		}
+		last = fmt.Sprint(static, discovered, hist, native, grouped, dottedValues,
+			errors.Join(staticErr, sdErr, histErr, nativeErr, groupedErr, dottedErr))
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("Prometheus did not return the static targets, discovered targets, merged histograms and grouped gauge; last results %s", last)
+}
+
+// startPrometheus runs Prometheus with promConfig until the test ends and
+// returns a client and the URL prefix of its instant query API.
+func startPrometheus(t *testing.T, promConfig string) (context.Context, *http.Client, string) {
+	t.Helper()
+	binary := os.Getenv("PROMETHEUS_BIN")
+	if binary == "" {
+		binary = "prometheus"
+	}
+	resolved, err := exec.LookPath(binary)
+	if err != nil {
+		t.Fatalf("set PROMETHEUS_BIN to a Prometheus binary: %v", err)
+	}
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "prometheus.yaml")
 	if err := os.WriteFile(cfgPath, []byte(promConfig), 0600); err != nil {
@@ -146,7 +176,6 @@ scrape_configs:
 	})
 
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	cmd := exec.CommandContext(ctx, resolved, "--config.file="+cfgPath, "--storage.tsdb.path="+filepath.Join(dir, "data"),
 		"--web.listen-address="+promAddr)
 	cmd.Stdout, cmd.Stderr = log, log
@@ -170,26 +199,7 @@ scrape_configs:
 	client := &http.Client{Timeout: time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	endpoint := "http://" + promAddr + "/api/v1/query?query="
-	deadline := time.Now().Add(12 * time.Second)
-	for time.Now().Before(deadline) {
-		static, staticErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`depth{job=~"a|b"}`))
-		discovered, sdErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`depth{job="discover"}`))
-		hist, histErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`h_count{job="discover"}`))
-		// The native histogram is ingested as one native series: its count
-		// is only available through histogram_count.
-		native, nativeErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`histogram_count(nh{job="native"})`))
-		grouped, groupedErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`pg_depth{job="nightly"}`))
-		// Prometheus 3 asks for UTF-8 names, so the dotted name arrives intact.
-		dottedValues, dottedErr := queryMetric(ctx, client, endpoint+url.QueryEscape(`{"app.queue.depth", job="a"}`))
-		if staticErr == nil && sdErr == nil && histErr == nil && nativeErr == nil && groupedErr == nil && dottedErr == nil &&
-			len(static) == 2 && static["a"] == "5" && static["b"] == "10" &&
-			len(discovered) == 2 && discovered["a"] == "5" && discovered["b"] == "10" &&
-			len(hist) == 1 && hist["a"] == "4" && native["a"] == "6" && grouped["a"] == "7" && dottedValues["a"] == "9" {
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	t.Fatal("Prometheus did not return the static targets, discovered targets, merged histograms and grouped gauge")
+	return ctx, client, endpoint
 }
 
 // nativeHistogramBody encodes a native histogram with three observations.

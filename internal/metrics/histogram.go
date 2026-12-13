@@ -86,7 +86,7 @@ func parseHistograms(body []byte, limits Limits, policies Policies, typed map[st
 				if count > limits.MaxSamples {
 					return nil, count, errors.New("batch exceeds the sample limit")
 				}
-				if err := addHistogramPart(entries, suffix, sample, limits, policy.DropLabels); err != nil {
+				if err := addHistogramPart(entries, suffix, sample, limits, labelRulesOf(name, policy)); err != nil {
 					return nil, count, fmt.Errorf("metric %q: %w", name, err)
 				}
 			}
@@ -105,6 +105,9 @@ func parseHistograms(body []byte, limits Limits, policies Policies, typed map[st
 			family.Series = append(family.Series, entry.series)
 		}
 		if len(family.Series) == 0 {
+			if len(policy.Relabel) > 0 {
+				continue // every series was dropped by relabeling
+			}
 			return nil, count, fmt.Errorf("metric %q: missing histogram components", name)
 		}
 		result = append(result, family)
@@ -112,7 +115,7 @@ func parseHistograms(body []byte, limits Limits, policies Policies, typed map[st
 	return result, count, nil
 }
 
-func addHistogramPart(entries map[string]*histogramSeries, suffix string, raw *dto.Metric, limits Limits, drop []string) error {
+func addHistogramPart(entries map[string]*histogramSeries, suffix string, raw *dto.Metric, limits Limits, rules labelRules) error {
 	if raw.TimestampMs != nil {
 		return errors.New("sample timestamps are unsupported")
 	}
@@ -128,7 +131,10 @@ func addHistogramPart(entries map[string]*histogramSeries, suffix string, raw *d
 	if (suffix == "_bucket") != (boundary != nil) {
 		return errors.New("only histogram buckets must include an le label")
 	}
-	series, err := normalizeLabels(labels, limits, drop)
+	series, err := normalizeLabels(labels, limits, rules)
+	if errors.Is(err, errDropped) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
