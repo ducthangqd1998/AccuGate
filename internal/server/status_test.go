@@ -58,12 +58,12 @@ func TestStatusAPI(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
 	}
-	want := metricsStatus{Name: "depth", Type: "gauge", Mode: "latest", Series: 1}
+	want := metricsStatus{Name: "depth", Type: "gauge", Mode: "latest", Series: 1, Bytes: 5}
 	if w.Header().Get("Content-Type") != "application/json" || len(detail.Metrics) != 1 || detail.Metrics[0] != want {
 		t.Fatalf("group detail = %s", w.Body)
 	}
 	w = serve(s, request(http.MethodGet, "/api/v1/groups/b", "read-token", ""))
-	if body := w.Body.String(); body != `{"group":"b","series":0,"max_series":1,"bytes":0,"max_bytes":1024,"metrics":[]}`+"\n" {
+	if body := w.Body.String(); body != `{"group":"b","series":0,"max_series":1,"utilization":0,"bytes":0,"max_bytes":1024,"metrics":[]}`+"\n" {
 		t.Fatalf("empty group = %s", body)
 	}
 }

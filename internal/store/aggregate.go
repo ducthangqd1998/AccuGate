@@ -1,7 +1,6 @@
 package store
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -10,12 +9,14 @@ import (
 )
 
 type family struct {
-	kind   metrics.Kind
-	help   string
-	mode   metrics.Mode
-	ttl    time.Duration
-	used   int // exported series, as counted by valueUsage
-	series map[string]record
+	kind    metrics.Kind
+	help    string
+	mode    metrics.Mode
+	ttl     time.Duration
+	used    int   // exported series, as counted by valueUsage
+	bytes   int64 // logical bytes of the name, help, records and sources
+	sources int   // remembered cumulative sources
+	series  map[string]record
 }
 
 type record struct {
@@ -46,9 +47,14 @@ type familyUpdate struct {
 	help    string
 	target  *family
 	fresh   bool
-	used    int // change in the family's exported series
+	delta   usage // change in the family's exported series and bytes
+	sources int   // change in the family's remembered sources
 	series  []record
-	sources []sourceUpdate
+	states  []sourceUpdate
+	// newSeries and updatedSeries count the exported series of records the
+	// update creates and changes.
+	newSeries     int
+	updatedSeries int
 }
 
 type sourceUpdate struct {
@@ -62,29 +68,34 @@ func (u familyUpdate) apply(g *group) {
 		g.families[u.name] = u.target
 	}
 	u.target.help = u.help
-	u.target.used += u.used
+	u.target.used += u.delta.series
+	u.target.bytes += u.delta.bytes
+	u.target.sources += u.sources
 	for _, rec := range u.series {
 		u.target.series[rec.Key] = rec
-		g.scheduleExpiry(rec.expires)
+		g.scheduleRecordExpiry(rec.expires)
 	}
-	for _, update := range u.sources {
+	for _, update := range u.states {
 		rec := u.target.series[update.series]
 		if rec.sources == nil {
 			rec.sources = make(map[string]source)
 			u.target.series[update.series] = rec
 		}
 		rec.sources[update.source] = update.state
-		g.scheduleExpiry(update.state.expires)
+		g.scheduleRecordExpiry(update.state.expires)
 	}
 }
 
-func stageFamily(current *family, incoming metrics.Family, now time.Time, added *usage) (familyUpdate, error) {
+// stageFamily stages one incoming family against the current family, or nil
+// for a new one. It enforces the metric's own series cap; group and global
+// quotas are checked once the whole batch is staged.
+func stageFamily(groupName string, current *family, incoming metrics.Family, now time.Time) (familyUpdate, error) {
 	update := familyUpdate{
 		name: incoming.Name, help: incoming.Help, target: current,
 		series: make([]record, 0, len(incoming.Series)), fresh: current == nil,
 	}
 	if current == nil {
-		added.bytes += familyNameBytes(incoming.Name, incoming.Kind)
+		update.delta.bytes += familyNameBytes(incoming.Name, incoming.Kind)
 		current = &family{
 			kind: incoming.Kind, mode: incoming.Mode, ttl: incoming.TTL,
 			series: make(map[string]record, len(incoming.Series)),
@@ -96,7 +107,7 @@ func stageFamily(current *family, incoming metrics.Family, now time.Time, added 
 		return familyUpdate{}, ErrConflict
 	}
 	if current.help == "" {
-		added.bytes += int64(len(incoming.Help))
+		update.delta.bytes += int64(len(incoming.Help))
 	} else {
 		update.help = current.help
 	}
@@ -130,21 +141,19 @@ func stageFamily(current *family, incoming metrics.Family, now time.Time, added 
 		if err != nil {
 			return familyUpdate{}, err
 		}
-		nextUsage := valueUsage(next.Series)
-		added.add(nextUsage)
-		update.used += nextUsage.series
+		update.delta.add(valueUsage(next.Series))
 		if base != nil {
-			baseUsage := valueUsage(base.Series)
-			added.sub(baseUsage)
-			update.used -= baseUsage.series
+			update.delta.sub(valueUsage(base.Series))
 		}
 		if state != nil {
 			sourceKey := in.SourceKey()
 			if last, ok := base.lastSource(sourceKey); ok {
-				added.sub(sourceUsage(sourceKey, last))
+				update.delta.sub(sourceUsage(sourceKey, last))
+			} else {
+				update.sources++
 			}
-			added.add(sourceUsage(sourceKey, *state))
-			update.sources = append(update.sources, sourceUpdate{series: next.Key, source: sourceKey, state: *state})
+			update.delta.add(sourceUsage(sourceKey, *state))
+			update.states = append(update.states, sourceUpdate{series: next.Key, source: sourceKey, state: *state})
 		}
 		if i, ok := staged[in.Key]; ok {
 			update.series[i] = next
@@ -153,8 +162,18 @@ func stageFamily(current *family, incoming metrics.Family, now time.Time, added 
 			update.series = append(update.series, next)
 		}
 	}
-	if limit := incoming.MaxSeries; limit > 0 && update.used > 0 && current.used+update.used > limit {
-		return familyUpdate{}, fmt.Errorf("%d series exceed the metric's max_series of %d: %w", current.used+update.used, limit, ErrQuota)
+	for _, rec := range update.series {
+		if _, existed := current.series[rec.Key]; existed {
+			update.updatedSeries += valueUsage(rec.Series).series
+		} else {
+			update.newSeries += valueUsage(rec.Series).series
+		}
+	}
+	if limit := incoming.MaxSeries; limit > 0 && update.delta.series > 0 && current.used+update.delta.series > limit {
+		return familyUpdate{}, &QuotaError{
+			Code: MetricSeriesLimit, Group: groupName, Metric: incoming.Name,
+			Limit: int64(limit), Projected: int64(current.used + update.delta.series),
+		}
 	}
 	return update, nil
 }
@@ -257,4 +276,17 @@ func recordUsage(rec record) usage {
 		result.add(sourceUsage(key, state))
 	}
 	return result
+}
+
+func familyNameBytes(name string, kind metrics.Kind) int64 {
+	if kind == metrics.Histogram {
+		return int64(4*len(name) + len("_bucket_count_sum"))
+	}
+	return int64(len(name))
+}
+
+// familyBytes is the cost of a family's name and help, released with the
+// family itself.
+func familyBytes(name string, f *family) int64 {
+	return familyNameBytes(name, f.kind) + int64(len(f.help))
 }

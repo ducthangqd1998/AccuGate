@@ -78,7 +78,7 @@ func groupingKey(path string, limits metrics.Limits) ([]metrics.Label, error) {
 // neither deletes other metrics of the grouping key. It answers 200, which
 // Pushgateway clients expect.
 func (s *Server) pushgatewayPush(w http.ResponseWriter, r *http.Request) {
-	s.handlePush(w, r, r.PathValue("group"), groupingPath(r), http.StatusOK)
+	s.handlePush(w, r, r.PathValue("group"), pushRoute{grouping: groupingPath(r), success: http.StatusOK})
 }
 
 // pushgatewayDelete removes every series of the group that carries the
@@ -163,12 +163,6 @@ func (s *Server) deleteSeries(w http.ResponseWriter, r *http.Request, cfg *runti
 	return deleted, true
 }
 
-// deleteTokens returns the credentials allowed to delete a group's series:
-// its push token and, when enabled, the admin token.
-func deleteTokens(cfg *runtimeConfig, group config.Group) config.Tokens {
-	return append(slices.Clone(group.PushTokens), cfg.Server.AdminTokens...)
-}
-
 // withPushTime appends the grouping key's push_time_seconds series. A body
 // must not set that metric itself.
 func withPushTime(batch []metrics.Family, group config.Group, grouping []metrics.Label, now time.Time) ([]metrics.Family, error) {
@@ -192,8 +186,11 @@ func pushTimeFamily(group config.Group, grouping []metrics.Label, now time.Time)
 	}
 	series := metrics.NewSeries(labels)
 	series.Value = float64(now.UnixNano()) / 1e9
+	// The metric rule's max_series applies, as for pushed metrics, so a cap
+	// on push_time_seconds bounds the number of grouping keys.
 	return metrics.Family{
 		Name: pushTimeMetric, Help: "Last Unix time when a push for this grouping key succeeded.",
-		Kind: metrics.Gauge, Mode: metrics.Latest, TTL: policy.TTL, Series: []metrics.Series{series},
+		Kind: metrics.Gauge, Mode: metrics.Latest, TTL: policy.TTL, MaxSeries: policy.MaxSeries,
+		Series: []metrics.Series{series},
 	}
 }
