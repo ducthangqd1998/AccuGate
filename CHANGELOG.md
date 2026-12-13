@@ -28,6 +28,10 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Quotas are checked against a batch's net change, so the order of metric families in a body no longer decides whether a batch that shrinks one metric and grows another is accepted.
 - A configuration file error is reported again if it returns after the file was fixed.
 
+### Security
+
+- Build with Go 1.27.5, which fixes GO-2026-7052 in the HTTP/2 server and GO-2026-7038 in `encoding/json`.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added
