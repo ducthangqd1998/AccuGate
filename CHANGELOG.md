@@ -4,6 +4,8 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Added
 
 - Optional state snapshots (`storage.snapshot`): aggregates, cumulative sources, TTL deadlines, retry keys and job freshness are saved at an interval and at shutdown, and restored at startup. A corrupt or incompatible snapshot stops startup and is left unchanged.
