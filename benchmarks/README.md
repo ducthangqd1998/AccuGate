@@ -53,3 +53,32 @@ The P1 binary ran the same mixed case with the original scalar configuration and
 ## Cross-group isolation check
 
 A separate in-process check (Go `httptest`, Apple Silicon, no container limits) seeded one group with 40,000 counter series, scraped it continuously from two workers, and pushed 100-sample batches to a second group for three seconds. Across three runs, push p99 to the second group fell from 2.2–2.3 ms with the single store lock to about 0.41 ms with per-group locks, and completed pushes rose from about 17,000 to 22,000, with p50 unchanged at about 110 µs.
+
+## Store micro-benchmarks
+
+These measure the store alone, without HTTP. `BenchmarkSingleUpdateTTL` pushes one update to one series of a family seeded with 100, 10,000 or 40,000 series: with TTL off, with a one-hour TTL and nothing due, and with an expiry deadline due on every push. `BenchmarkSnapshot` captures and writes a 40,000-series group, then reads and restores it.
+
+```sh
+go test -run '^$' -bench '^BenchmarkSingleUpdateTTL$' -benchmem -count=5 ./internal/store
+go test -run '^$' -bench '^BenchmarkSnapshot$' -benchmem -count=3 ./internal/store
+go test -run '^$' -bench '^BenchmarkParseOTLP$' -benchmem -count=3 ./internal/metrics
+```
+
+Measured on 2026-12-13 on an Apple M1 Pro with Go 1.27.4, median of five runs, for a family of 40,000 series:
+
+| Family | TTL off | TTL 1h, nothing due | Expiry due |
+| --- | ---: | ---: | ---: |
+| Gauge, `latest` | 2–3 µs | 2–3 µs | 3 ms |
+| Classic histogram, `delta` | 4 µs | 4 µs | 2 ms |
+| Counter, `cumulative`, two sources per series | 4 µs | 3 µs | 36 ms |
+
+A push with TTL costs the same as without until something in the group can have expired; then it scans each family it touches once, which is proportional to the family's size. The periodic sweep usually reclaims expired series first.
+
+| Snapshot of 40,000 series | File size | Group lock held | Write | Restore |
+| --- | ---: | ---: | ---: | ---: |
+| Gauges | 2.0 MiB | 8–12 ms | 60 ms | 70–110 ms |
+| Cumulative counters, 80,000 sources | 5.1 MiB | 40–70 ms | 140–180 ms | 150–170 ms |
+
+Write time includes syncing the file and its directory. Pushes to the group being captured wait for its lock; other groups do not. `BenchmarkParseOTLP` parses 100 gauge points with eight attributes each in about 1 ms, against about 2 ms for the same samples in the text format.
+
+To load-test the TTL push path over HTTP, mount [accugate-ttl.yaml](accugate-ttl.yaml) instead of `accugate.yaml` in the [load procedure](#local-push-and-scrape-benchmark); it sets `ttl: 1h` on every series.

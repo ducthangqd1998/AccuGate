@@ -16,6 +16,10 @@ groups:
     rate_limit:
       requests_per_second: 20
       burst: 10
+    # Alert when a Pushgateway job pushed to
+    # /pushgateway/batch-jobs/metrics/job/nightly-report goes quiet.
+    freshness:
+      nightly-report: {expected_interval: 24h, grace_period: 30m}
   ci-pipelines:
     token_env: CI_TOKEN
     counter_mode: delta
@@ -26,3 +30,9 @@ groups:
         gauge_mode: max
         ttl: 15m
         drop_labels: [pod]
+    # Name each pod's workload, so series keep it after pod is dropped.
+    relabel:
+      - action: replace
+        source_labels: [pod]
+        regex: '(.+)-[a-z0-9]{5}'
+        target_label: workload

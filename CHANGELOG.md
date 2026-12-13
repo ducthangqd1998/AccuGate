@@ -4,6 +4,30 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Added
+
+- Optional state snapshots (`storage.snapshot`): aggregates, cumulative sources, TTL deadlines, retry keys and job freshness are saved at an interval and at shutdown, and restored at startup. A corrupt or incompatible snapshot stops startup and is left unchanged.
+- `POST /api/v1/groups/{group}/validate` checks a push without storing it and reports the series it would add or update.
+- An `AccuGate-Error-Code` header on `429` responses naming the rate limit or quota that rejected the push, and `accugate_quota_rejections_total`.
+- Per-job freshness for Pushgateway jobs (`freshness`) with `accugate_job_stale` and related metrics.
+- Group `relabel` rules: `keep`, `drop`, `replace` and `labeldrop`.
+- OTLP/HTTP ingestion of gauges and sums at `POST /otlp/{group}/v1/metrics`, enabled with `server.otlp_enabled`.
+- Per-metric `bytes`, `sources`, `max_series` and `ttl`, group `utilization`, and `?sort=` and `?limit=` in the status API.
+- Configuration reload metrics, such as `accugate_config_last_reload_successful`.
+- Example alerting rules with tests, a self-metrics scrape job and a Grafana dashboard in `examples/`.
+
+### Changed
+
+- `push_time_seconds` counts against a `rules.push_time_seconds.max_series` limit; pushes that exceed it now get `429`.
+- A reload that sets a metric's `max_series` below the series it holds is rejected, as for group and global limits.
+- With `--reload-interval`, a reload rejected only because of live data is retried at each poll and applies once that data expires or is deleted.
+- Pushes to large families with TTL no longer scan the family until something in the group can have expired.
+
+### Fixed
+
+- Quotas are checked against a batch's net change, so the order of metric families in a body no longer decides whether a batch that shrinks one metric and grows another is accepted.
+- A configuration file error is reported again if it returns after the file was fixed.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

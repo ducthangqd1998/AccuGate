@@ -1,0 +1,316 @@
+# Unit tests for examples/alerts.yaml. Each alert is checked before its
+# threshold (no alert or still pending), after it (firing with the expected
+# labels) and after recovery (gone).
+#
+#   promtool test rules examples/alerts_test.yaml
+
+rule_files:
+  - alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # A job that pushed before and is now late, versus a job that never pushed.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="accugate", instance="gw:9091"}'
+        values: '1x40'
+      # nightly pushed at least once; stale at 10m..29m, recovers at 30m.
+      - series: 'accugate_job_stale{job="accugate", instance="gw:9091", group="batch-jobs", job_name="nightly"}'
+        values: '0x9 1x19 0x10'
+      - series: 'accugate_job_last_push_timestamp_seconds{job="accugate", instance="gw:9091", group="batch-jobs", job_name="nightly"}'
+        values: '1000x40'
+      # weekly has no push until 26m: stale at 5m..25m with no timestamp,
+      # then it pushes (stale 0, timestamp appears).
+      - series: 'accugate_job_stale{job="accugate", instance="gw:9091", group="batch-jobs", job_name="weekly"}'
+        values: '0x4 1x20 0x15'
+      - series: 'accugate_job_last_push_timestamp_seconds{job="accugate", instance="gw:9091", group="batch-jobs", job_name="weekly"}'
+        values: '_x26 5000x14'
+    alert_rule_test:
+      # Before thresholds: nightly not stale yet, weekly stale but pending.
+      - eval_time: 9m
+        alertname: AccuGateJobStale
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: AccuGateJobNeverPushed
+        exp_alerts: []
+      # weekly never pushed and has been stale for 5m.
+      - eval_time: 10m
+        alertname: AccuGateJobNeverPushed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: accugate
+              instance: gw:9091
+              group: batch-jobs
+              job_name: weekly
+            exp_annotations:
+              summary: "Job weekly in group batch-jobs has never pushed"
+              description: >-
+                AccuGate gw:9091 expects job weekly in group
+                batch-jobs but has no committed push from it. Check that the producer
+                is deployed and scheduled, that it pushes to group batch-jobs with the
+                job_name configured for it and a valid push token, and inspect
+                GET /api/v1/groups/batch-jobs on gw:9091.
+      # weekly is never reported as an ordinary stale job.
+      - eval_time: 10m
+        alertname: AccuGateJobStale
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: AccuGateJobStale
+        exp_alerts: []
+      # nightly stale for 5m: fires, and only for nightly.
+      - eval_time: 15m
+        alertname: AccuGateJobStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: accugate
+              instance: gw:9091
+              group: batch-jobs
+              job_name: nightly
+            exp_annotations:
+              summary: "Job nightly in group batch-jobs is late"
+              description: >-
+                Job nightly has not committed a push to group batch-jobs
+                on gw:9091 within its expected interval plus grace period.
+                Check the producer (CronJob, CI pipeline) for failed or skipped runs and
+                rejected pushes, then inspect GET /api/v1/groups/batch-jobs
+                on gw:9091.
+      # weekly pushed at 26m: never-pushed alert gone, no stale alert either.
+      - eval_time: 26m
+        alertname: AccuGateJobNeverPushed
+        exp_alerts: []
+      # nightly recovered at 30m.
+      - eval_time: 30m
+        alertname: AccuGateJobStale
+        exp_alerts: []
+
+  # Scrape lost: AccuGateDown fires and the self-metric alerts resolve
+  # instead of firing alongside it.
+  - interval: 1m
+    input_series:
+      # Down at 10m..25m, back at 26m.
+      - series: 'up{job="accugate", instance="gw:9091"}'
+        values: '1x9 0x15 1x10'
+      # Series go stale when the scrape fails and return with the target.
+      - series: 'accugate_job_stale{job="accugate", instance="gw:9091", group="batch-jobs", job_name="nightly"}'
+        values: '1x9 stale _x15 1x10'
+      - series: 'accugate_job_last_push_timestamp_seconds{job="accugate", instance="gw:9091", group="batch-jobs", job_name="nightly"}'
+        values: '1000x9 stale _x15 1000x10'
+      # Rejections every minute until the scrape fails.
+      - series: 'accugate_quota_rejections_total{job="accugate", instance="gw:9091", group="batch-jobs", reason="group_series_limit"}'
+        values: '0+1x9 stale'
+    alert_rule_test:
+      # Before the target goes down the stale-job alert fires.
+      - eval_time: 9m
+        alertname: AccuGateJobStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: accugate
+              instance: gw:9091
+              group: batch-jobs
+              job_name: nightly
+            exp_annotations:
+              summary: "Job nightly in group batch-jobs is late"
+              description: >-
+                Job nightly has not committed a push to group batch-jobs
+                on gw:9091 within its expected interval plus grace period.
+                Check the producer (CronJob, CI pipeline) for failed or skipped runs and
+                rejected pushes, then inspect GET /api/v1/groups/batch-jobs
+                on gw:9091.
+      # Down but within the for duration.
+      - eval_time: 14m
+        alertname: AccuGateDown
+        exp_alerts: []
+      # While down, stale series resolve the job alert.
+      - eval_time: 12m
+        alertname: AccuGateJobStale
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: AccuGateJobNeverPushed
+        exp_alerts: []
+      # increase() still sees pre-failure samples here; the up guard
+      # suppresses the quota alert, which would otherwise fire from 11m.
+      - eval_time: 12m
+        alertname: AccuGateQuotaRejections
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: AccuGateDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: accugate
+              instance: gw:9091
+            exp_annotations:
+              summary: "AccuGate gw:9091 cannot be scraped"
+              description: >-
+                Prometheus has failed to scrape gw:9091 (job accugate)
+                for 5 minutes. AccuGate self-metric alerts for this instance are resolved
+                while it is down because their series are stale; this alert replaces them.
+                Check the process, /healthz and /readyz, the scrape token and network
+                reachability. Pushed metrics are not collected while the target is down.
+      - eval_time: 15m
+        alertname: AccuGateJobStale
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: AccuGateQuotaRejections
+        exp_alerts: []
+      # Scrape recovered.
+      - eval_time: 26m
+        alertname: AccuGateDown
+        exp_alerts: []
+
+  # Group close to its series and byte limits.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="accugate", instance="gw:9091"}'
+        values: '1x50'
+      # Above 90% (9100/10000) from 11m, 95% from 15m, reset to 10% at 36m.
+      - series: 'accugate_group_series{job="accugate", instance="gw:9091", group="batch-jobs"}'
+        values: '8000+100x15 9500x19 1000x10'
+      - series: 'accugate_group_series_limit{job="accugate", instance="gw:9091", group="batch-jobs"}'
+        values: '10000x50'
+      - series: 'accugate_group_state_bytes{job="accugate", instance="gw:9091", group="batch-jobs"}'
+        values: '800+10x15 950x19 100x10'
+      - series: 'accugate_group_state_bytes_limit{job="accugate", instance="gw:9091", group="batch-jobs"}'
+        values: '1000x50'
+      # A group well under its limits never alerts.
+      - series: 'accugate_group_series{job="accugate", instance="gw:9091", group="ci-pipelines"}'
+        values: '100x50'
+      - series: 'accugate_group_series_limit{job="accugate", instance="gw:9091", group="ci-pipelines"}'
+        values: '10000x50'
+      - series: 'accugate_group_state_bytes{job="accugate", instance="gw:9091", group="ci-pipelines"}'
+        values: '10x50'
+      - series: 'accugate_group_state_bytes_limit{job="accugate", instance="gw:9091", group="ci-pipelines"}'
+        values: '1000x50'
+    alert_rule_test:
+      # Exactly 90% at 10m is not above the threshold; pending from 11m.
+      - eval_time: 25m
+        alertname: AccuGateGroupNearSeriesLimit
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: AccuGateGroupNearByteLimit
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: AccuGateGroupNearSeriesLimit
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: accugate
+              instance: gw:9091
+              group: batch-jobs
+            exp_annotations:
+              summary: "Group batch-jobs uses 95% of its series limit"
+              description: >-
+                Group batch-jobs on gw:9091 retains more than 90% of
+                max_series. New series will soon be rejected. Inspect per-metric series with
+                GET /api/v1/groups/batch-jobs, drop high-cardinality labels or raise
+                max_series.
+      - eval_time: 26m
+        alertname: AccuGateGroupNearByteLimit
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: accugate
+              instance: gw:9091
+              group: batch-jobs
+            exp_annotations:
+              summary: "Group batch-jobs uses 95% of its byte limit"
+              description: >-
+                Group batch-jobs on gw:9091 retains more than 90% of
+                max_state_bytes. Pushes that grow the state will soon be rejected. Inspect
+                GET /api/v1/groups/batch-jobs, shorten TTLs, drop labels or raise
+                max_state_bytes.
+      - eval_time: 36m
+        alertname: AccuGateGroupNearSeriesLimit
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: AccuGateGroupNearByteLimit
+        exp_alerts: []
+
+  # Continuous quota rejections versus a single rejected push.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="accugate", instance="gw:9091"}'
+        values: '1x60'
+      # Two rejections every minute until 30m, then none.
+      - series: 'accugate_quota_rejections_total{job="accugate", instance="gw:9091", group="batch-jobs", reason="group_series_limit"}'
+        values: '0+2x30 60x30'
+      # One rejection at 6m only.
+      - series: 'accugate_quota_rejections_total{job="accugate", instance="gw:9091", group="ci-pipelines", reason="group_state_bytes_limit"}'
+        values: '0x5 1x55'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AccuGateQuotaRejections
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: AccuGateQuotaRejections
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: accugate
+              instance: gw:9091
+              group: batch-jobs
+              reason: group_series_limit
+            exp_annotations:
+              summary: "Group batch-jobs keeps rejecting pushes (group_series_limit)"
+              description: >-
+                Pushes to group batch-jobs on gw:9091 have been rejected
+                by the group_series_limit quota for 10 minutes, so producers are losing data.
+                Inspect GET /api/v1/groups/batch-jobs, then reduce cardinality or raise
+                the limit named by the reason.
+      # The single ci-pipelines rejection has left the window without firing.
+      - eval_time: 20m
+        alertname: AccuGateQuotaRejections
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: accugate
+              instance: gw:9091
+              group: batch-jobs
+              reason: group_series_limit
+            exp_annotations:
+              summary: "Group batch-jobs keeps rejecting pushes (group_series_limit)"
+              description: >-
+                Pushes to group batch-jobs on gw:9091 have been rejected
+                by the group_series_limit quota for 10 minutes, so producers are losing data.
+                Inspect GET /api/v1/groups/batch-jobs, then reduce cardinality or raise
+                the limit named by the reason.
+      # No rejection in the last 10 minutes.
+      - eval_time: 45m
+        alertname: AccuGateQuotaRejections
+        exp_alerts: []
+
+  # Configuration reload failure.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="accugate", instance="gw:9091"}'
+        values: '1x40'
+      # Failed reload at 5m, fixed at 25m.
+      - series: 'accugate_config_last_reload_successful{job="accugate", instance="gw:9091"}'
+        values: '1x4 0x19 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AccuGateConfigReloadFailed
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: AccuGateConfigReloadFailed
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AccuGateConfigReloadFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: accugate
+              instance: gw:9091
+            exp_annotations:
+              summary: "AccuGate gw:9091 failed to reload its configuration"
+              description: >-
+                The last configuration reload on gw:9091 failed and the previous
+                configuration is still active. Check the AccuGate log for the error, validate the
+                file with accugate --check-config --config <file>, fix it and reload again.
+      - eval_time: 25m
+        alertname: AccuGateConfigReloadFailed
+        exp_alerts: []

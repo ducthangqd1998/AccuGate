@@ -18,3 +18,14 @@ scrape_configs:
       - targets: ['127.0.0.1:9091']
         labels:
           accugate_group: ci-pipelines
+
+  # AccuGate's own metrics, used by examples/alerts.yaml and the Grafana dashboard.
+  - job_name: accugate
+    metrics_path: /metrics
+    authorization:
+      credentials_file: scrape.token
+    static_configs:
+      - targets: ['127.0.0.1:9091']
+
+rule_files:
+  - alerts.yaml

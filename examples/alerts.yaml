@@ -1,0 +1,161 @@
+# Example Prometheus alerting rules for AccuGate's self-metrics.
+#
+# Assumptions:
+# - Prometheus scrapes AccuGate's own /metrics endpoint (it needs the server
+#   scrape token) in a scrape job named "accugate". The per-group jobs in
+#   examples/prometheus.yaml scrape /metrics/<group> and carry the pushed
+#   metrics, not these self-metrics. Add a job such as:
+#
+#     - job_name: accugate
+#       metrics_path: /metrics
+#       authorization:
+#         credentials_file: scrape.token
+#       static_configs:
+#         - targets: ['127.0.0.1:9091']
+#
+#   If you use another job name, change up{job="accugate"} below.
+# - Every expression keeps the target labels job and instance, so with several
+#   AccuGate instances each one alerts separately.
+#
+# Avoiding duplicate alerts when AccuGate cannot be scraped:
+#   When a scrape fails, Prometheus marks every series of that target stale.
+#   Instant-vector alerts below (stale jobs, limits, reload) then return no
+#   result and resolve, so only AccuGateDown keeps firing. Range functions such
+#   as increase() still see the samples scraped before the failure, so the
+#   quota alert drops targets whose up is 0 explicitly.
+#   AccuGateDown does not fire when the target disappears from service
+#   discovery altogether (no up series at all); use absent() for that if your
+#   discovery can drop it.
+#
+# Check and test:
+#   promtool check rules examples/alerts.yaml
+#   promtool test rules examples/alerts_test.yaml
+
+groups:
+  - name: accugate
+    rules:
+      # Scrape lost. up is written by Prometheus, not AccuGate, so this is the
+      # only alert that still works while the target is down. 5m rides out a
+      # restart or a couple of failed scrapes.
+      - alert: AccuGateDown
+        expr: up{job="accugate"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "AccuGate {{ $labels.instance }} cannot be scraped"
+          description: >-
+            Prometheus has failed to scrape {{ $labels.instance }} (job {{ $labels.job }})
+            for 5 minutes. AccuGate self-metric alerts for this instance are resolved
+            while it is down because their series are stale; this alert replaces them.
+            Check the process, /healthz and /readyz, the scrape token and network
+            reachability. Pushed metrics are not collected while the target is down.
+
+      # A configured job that has pushed before and is now late.
+      # accugate_job_stale already includes the job's expected interval and
+      # grace period (accugate_job_expected_interval_seconds and
+      # accugate_job_grace_period_seconds), so tune lateness in the AccuGate
+      # config. The extra 5m only avoids paging on a single late scrape.
+      # Jobs that never pushed are left to AccuGateJobNeverPushed.
+      - alert: AccuGateJobStale
+        expr: |
+          accugate_job_stale == 1
+          and on(job, instance, group, job_name)
+          accugate_job_last_push_timestamp_seconds
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Job {{ $labels.job_name }} in group {{ $labels.group }} is late"
+          description: >-
+            Job {{ $labels.job_name }} has not committed a push to group {{ $labels.group }}
+            on {{ $labels.instance }} within its expected interval plus grace period.
+            Check the producer (CronJob, CI pipeline) for failed or skipped runs and
+            rejected pushes, then inspect GET /api/v1/groups/{{ $labels.group }}
+            on {{ $labels.instance }}.
+
+      # A configured job with no push recorded. AccuGate counts the wait from
+      # when it started tracking the job, so this fires one interval plus grace
+      # after the job was added (or after a restart without a snapshot, which
+      # forgets earlier pushes). Usually a missing producer, a wrong job_name or
+      # group, or a bad push token rather than a late run.
+      - alert: AccuGateJobNeverPushed
+        expr: |
+          accugate_job_stale == 1
+          unless on(job, instance, group, job_name)
+          accugate_job_last_push_timestamp_seconds
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Job {{ $labels.job_name }} in group {{ $labels.group }} has never pushed"
+          description: >-
+            AccuGate {{ $labels.instance }} expects job {{ $labels.job_name }} in group
+            {{ $labels.group }} but has no committed push from it. Check that the producer
+            is deployed and scheduled, that it pushes to group {{ $labels.group }} with the
+            job_name configured for it and a valid push token, and inspect
+            GET /api/v1/groups/{{ $labels.group }} on {{ $labels.instance }}.
+
+      # 90% leaves room to raise max_series or drop labels before pushes that
+      # add new series are rejected with 429. 15m ignores short peaks, for
+      # example before inactive series expire.
+      - alert: AccuGateGroupNearSeriesLimit
+        expr: accugate_group_series / accugate_group_series_limit > 0.9
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Group {{ $labels.group }} uses {{ $value | humanizePercentage }} of its series limit"
+          description: >-
+            Group {{ $labels.group }} on {{ $labels.instance }} retains more than 90% of
+            max_series. New series will soon be rejected. Inspect per-metric series with
+            GET /api/v1/groups/{{ $labels.group }}, drop high-cardinality labels or raise
+            max_series.
+
+      # Same reasoning as the series limit, for max_state_bytes.
+      - alert: AccuGateGroupNearByteLimit
+        expr: accugate_group_state_bytes / accugate_group_state_bytes_limit > 0.9
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Group {{ $labels.group }} uses {{ $value | humanizePercentage }} of its byte limit"
+          description: >-
+            Group {{ $labels.group }} on {{ $labels.instance }} retains more than 90% of
+            max_state_bytes. Pushes that grow the state will soon be rejected. Inspect
+            GET /api/v1/groups/{{ $labels.group }}, shorten TTLs, drop labels or raise
+            max_state_bytes.
+
+      # Continuous rejections: at least one quota rejection in every 10m window
+      # for 10m. A single rejected push does not fire, because the window stops
+      # counting it before the for duration has passed.
+      # The unless clause suppresses this while the target is down (see header).
+      - alert: AccuGateQuotaRejections
+        expr: |
+          sum by (job, instance, group, reason) (increase(accugate_quota_rejections_total[10m])) > 0
+          unless on(job, instance) up == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Group {{ $labels.group }} keeps rejecting pushes ({{ $labels.reason }})"
+          description: >-
+            Pushes to group {{ $labels.group }} on {{ $labels.instance }} have been rejected
+            by the {{ $labels.reason }} quota for 10 minutes, so producers are losing data.
+            Inspect GET /api/v1/groups/{{ $labels.group }}, then reduce cardinality or raise
+            the limit named by the reason.
+
+      # A failed reload keeps the previous configuration running, so this is
+      # not urgent, but changes are not applied until it is fixed. 15m allows
+      # for a fix-and-retry cycle.
+      - alert: AccuGateConfigReloadFailed
+        expr: accugate_config_last_reload_successful == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AccuGate {{ $labels.instance }} failed to reload its configuration"
+          description: >-
+            The last configuration reload on {{ $labels.instance }} failed and the previous
+            configuration is still active. Check the AccuGate log for the error, validate the
+            file with accugate --check-config --config <file>, fix it and reload again.
